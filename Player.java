@@ -1,0 +1,137 @@
+import java.awt.*;
+
+/**
+ * The player's ship. Extends {@link Entity} for shared spatial/combat state and
+ * adds momentum-based physics: thrust adds velocity, turning rotates heading,
+ * and velocity is dampened slightly so the ship drifts. Rendered as a neon
+ * triangle with an engine glow when thrusting.
+ */
+public class Player extends Entity {
+
+    // --- Stats (base values per SPEC: 100 HP) ---
+    public static final int MAX_HEALTH = 100;
+
+    // --- Physics tuning ---
+    private static final double THRUST = 280.0;        // acceleration px/s^2
+    private static final double TURN_SPEED = 3.6;      // radians/s
+    private static final double FRICTION = 0.40;       // velocity damping per second
+    public static final double MAX_SPEED = 320.0;      // velocity clamp px/s
+
+    // --- Appearance ---
+    private static final int SHIP_LENGTH = 26;
+    private static final int SHIP_WIDTH = 18;
+    private static final Color SHIP_COLOR = new Color(0, 255, 200); // neon cyan-green
+
+    private boolean thrusting = false;
+
+    public Player(double x, double y) {
+        super(x, y, SHIP_WIDTH / 2.0, MAX_HEALTH);
+        this.angle = 0;
+        this.noseOffset = SHIP_LENGTH * 0.6;
+    }
+
+    /**
+     * Update physics given input state.
+     */
+    public void update(double dt, boolean forward, boolean backward, boolean left, boolean right) {
+        this.thrusting = forward;
+
+        // Turning
+        if (left)  angle -= TURN_SPEED * dt;
+        if (right) angle += TURN_SPEED * dt;
+
+        // Direction vector (0 rad points up: -Y)
+        double dirX = Math.sin(angle);
+        double dirY = -Math.cos(angle);
+
+        // Thrust
+        if (forward) {
+            vx += dirX * THRUST * dt;
+            vy += dirY * THRUST * dt;
+        }
+        if (backward) {
+            vx -= dirX * THRUST * 0.6 * dt;
+            vy -= dirY * THRUST * 0.6 * dt;
+        }
+
+        // Friction / damping (frame-rate independent)
+        double damping = Math.pow(1.0 - FRICTION, dt);
+        vx *= damping;
+        vy *= damping;
+
+        // Clamp speed
+        double speed = Math.hypot(vx, vy);
+        if (speed > MAX_SPEED) {
+            vx = vx / speed * MAX_SPEED;
+            vy = vy / speed * MAX_SPEED;
+        }
+
+        // Integrate position with world wrapping
+        applyMovement(dt);
+    }
+
+    /**
+     * No-op plain update to satisfy the {@link Entity} contract; the player is
+     * driven through the input-aware overload above.
+     */
+    @Override
+    public void update(double dt) {
+        update(dt, false, false, false, false);
+    }
+
+    public double getVx() { return vx; }
+    public double getVy() { return vy; }
+    public double getAngle() { return angle; }
+    public double getX() { return x; }
+    public double getY() { return y; }
+    public int getHealth() { return health; }
+    public boolean isThrusting() { return thrusting; }
+
+    /**
+     * Draws the ship. The camera follows the player, so its world position maps
+     * directly to a screen position relative to the camera.
+     */
+    @Override
+    public void draw(Graphics2D g2, int viewWidth, int viewHeight, int cameraX, int cameraY) {
+        int screenX = (int) (x - cameraX);
+        int screenY = (int) (y - cameraY);
+
+        Graphics2D g = (Graphics2D) g2.create();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.translate(screenX, screenY);
+        g.rotate(angle);
+
+        // Engine glow when thrusting
+        if (thrusting) {
+            g.setColor(new Color(255, 140, 0, 200));
+            int[] exX = { -SHIP_WIDTH / 3, SHIP_WIDTH / 3, 0 };
+            int[] exY = { SHIP_LENGTH / 2, SHIP_LENGTH / 2, SHIP_LENGTH / 2 + 12 };
+            g.fillPolygon(exX, exY, 3);
+        }
+
+        // Ship body (neon triangle)
+        int[] xs = { 0, -SHIP_WIDTH / 2, SHIP_WIDTH / 2 };
+        int[] ys = { -SHIP_LENGTH / 2, SHIP_LENGTH / 2, SHIP_LENGTH / 2 };
+        Polygon ship = new Polygon(xs, ys, 3);
+
+        g.setColor(SHIP_COLOR);
+        g.setStroke(new BasicStroke(2f));
+        g.draw(ship);
+
+        g.dispose();
+    }
+
+    /**
+     * Resets the player to defaults (for restarting a run).
+     */
+    public void reset(double x, double y) {
+        this.x = x;
+        this.y = y;
+        this.vx = 0;
+        this.vy = 0;
+        this.angle = 0;
+        this.health = MAX_HEALTH;
+        this.alive = true;
+        this.thrusting = false;
+    }
+}
