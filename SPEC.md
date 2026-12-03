@@ -25,7 +25,7 @@ Player movement is momentum based. W and S should provide foward and backwards t
 ## 6. Collision System
 This is the collision matrix reflecting your existing choices.
 Collision	Physical response	Damage
-Player / Enemy	Separation	Player
+Player / Enemy	Bounce	Player
 Player / Asteroid	Bounce	Player
 Enemy / Enemy	Bounce	None
 Enemy / Asteroid	Bounce	Both

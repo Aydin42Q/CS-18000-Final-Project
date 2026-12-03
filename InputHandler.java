@@ -10,6 +10,9 @@ public class InputHandler implements KeyListener {
     private boolean up, down, left, right;
     private boolean autoFire = true;
 
+    // --- Testing feature: P spawns a Scout on the next update tick ---
+    private boolean spawnScoutRequested = false;
+
     @Override
     public void keyPressed(KeyEvent e) {
         int code = e.getKeyCode();
@@ -19,6 +22,8 @@ public class InputHandler implements KeyListener {
             case KeyEvent.VK_A: left = true; break;
             case KeyEvent.VK_D: right = true; break;
             case KeyEvent.VK_SPACE: autoFire = !autoFire; break;
+            // TESTING: spawn a Scout enemy into the world.
+            case KeyEvent.VK_P: spawnScoutRequested = true; break;
         }
     }
 
@@ -41,4 +46,14 @@ public class InputHandler implements KeyListener {
     public boolean isLeft() { return left; }
     public boolean isRight() { return right; }
     public boolean isAutoFire() { return autoFire; }
+
+    /**
+     * Returns true (once) if a Scout spawn was requested since the last call,
+     * clearing the flag. Used by the GamePanel's test feature.
+     */
+    public boolean consumeSpawnScout() {
+        boolean v = spawnScoutRequested;
+        spawnScoutRequested = false;
+        return v;
+    }
 }

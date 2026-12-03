@@ -17,17 +17,24 @@ public class Player extends Entity {
     private static final double FRICTION = 0.40;       // velocity damping per second
     public static final double MAX_SPEED = 320.0;      // velocity clamp px/s
 
+    // --- Combat tuning ---
+    public static final double INVULN_TIME = 1.0;      // seconds of invulnerability after a hit
+
     // --- Appearance ---
     private static final int SHIP_LENGTH = 26;
     private static final int SHIP_WIDTH = 18;
     private static final Color SHIP_COLOR = new Color(0, 255, 200); // neon cyan-green
 
     private boolean thrusting = false;
+    private double invulnTimer = 0; // >0 while immune to damage
 
     public Player(double x, double y) {
         super(x, y, SHIP_WIDTH / 2.0, MAX_HEALTH);
         this.angle = 0;
         this.noseOffset = SHIP_LENGTH * 0.6;
+        // Heavier than a base Scout so contact bounces the enemy more than the
+        // player, while still allowing the ship to be deflected on hard rams.
+        setMass(2.0);
     }
 
     /**
@@ -35,6 +42,12 @@ public class Player extends Entity {
      */
     public void update(double dt, boolean forward, boolean backward, boolean left, boolean right) {
         this.thrusting = forward;
+
+        // Tick down invulnerability window
+        if (invulnTimer > 0) {
+            invulnTimer -= dt;
+            if (invulnTimer < 0) invulnTimer = 0;
+        }
 
         // Turning
         if (left)  angle -= TURN_SPEED * dt;
@@ -88,14 +101,34 @@ public class Player extends Entity {
     public boolean isThrusting() { return thrusting; }
 
     /**
-     * Draws the ship. The camera follows the player, so its world position maps
-     * directly to a screen position relative to the camera.
+     * Draws the ship. The camera is centered on the player, but the world wraps,
+     * so the naive {@code world - camera} offset can jump by a full world width at
+     * a seam and fling the ship off-screen. We therefore render across the wrap
+     * seams (the same 3×3 offset pass used by enemies and projectiles), so the
+     * ship stays visible and straddles the screen edge correctly when it crosses
+     * a world border.
      */
     @Override
     public void draw(Graphics2D g2, int viewWidth, int viewHeight, int cameraX, int cameraY) {
-        int screenX = (int) (x - cameraX);
-        int screenY = (int) (y - cameraY);
+        for (int ox = -1; ox <= 1; ox++) {
+            for (int oy = -1; oy <= 1; oy++) {
+                int screenX = (int) (x - cameraX + ox * World.WORLD_WIDTH);
+                int screenY = (int) (y - cameraY + oy * World.WORLD_HEIGHT);
+                // Cull copies that fall entirely outside the viewport.
+                int bound = SHIP_LENGTH;
+                if (screenX >= -bound && screenX < viewWidth + bound
+                        && screenY >= -bound && screenY < viewHeight + bound) {
+                    drawShip(g2, screenX, screenY);
+                }
+            }
+        }
+    }
 
+    /**
+     * Renders the ship body (and engine glow) centred on the given screen point,
+     * rotated by the current heading.
+     */
+    private void drawShip(Graphics2D g2, int screenX, int screenY) {
         Graphics2D g = (Graphics2D) g2.create();
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g.translate(screenX, screenY);
@@ -122,6 +155,24 @@ public class Player extends Entity {
     }
 
     /**
+     * Applies damage only when not currently invulnerable; a successful hit
+     * starts the {@link #INVULN_TIME} grace window. Per SPEC, contact/ram damage
+     * hits the player but is ignored while the grace timer is active.
+     */
+    @Override
+    public void takeDamage(int amount) {
+        if (invulnTimer > 0) return;
+        super.takeDamage(amount);
+        if (alive) {
+            invulnTimer = INVULN_TIME;
+        }
+    }
+
+    public boolean isInvulnerable() {
+        return invulnTimer > 0;
+    }
+
+    /**
      * Resets the player to defaults (for restarting a run).
      */
     public void reset(double x, double y) {
@@ -133,5 +184,6 @@ public class Player extends Entity {
         this.health = MAX_HEALTH;
         this.alive = true;
         this.thrusting = false;
+        this.invulnTimer = 0;
     }
 }

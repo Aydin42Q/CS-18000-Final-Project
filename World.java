@@ -18,6 +18,9 @@ public class World {
     private final int[] starY;
     private final int[] starBrightness;
 
+    /** Separate RNG used for runtime spawn placement (not the starfield). */
+    private static final Random spawnRand = new Random();
+
     public World() {
         Random rand = new Random(42); // Fixed seed for consistent starfield
         starX = new int[NUM_STARS];
@@ -69,6 +72,52 @@ public class World {
         double dx = wrappedDistanceX(x1, x2);
         double dy = wrappedDistanceY(y1, y2);
         return Math.sqrt(dx * dx + dy * dy);
+    }
+
+    /**
+     * Picks a random world position that is guaranteed to be outside the
+     * rectangular viewport of a viewer centred on (viewCenterX, viewCenterY).
+     *
+     * <p>The point is placed at a random angle on a circle of radius
+     * {@code halfDiagonal + margin}, where {@code halfDiagonal} is half the
+     * camera's diagonal. Because that radius exceeds half the diagonal, the
+     * result is always beyond the camera rectangle regardless of aspect ratio,
+     * then wrapped back into world bounds. Per SPEC §4: enemies spawn outside
+     * the view of the camera.
+     *
+     * @return a double[2] {x, y} world position off-screen from the viewer
+     */
+    public static double[] spawnJustOffscreen(double viewCenterX, double viewCenterY,
+                                              int viewWidth, int viewHeight, int margin) {
+        double halfDiagonal = 0.5 * Math.hypot(viewWidth, viewHeight);
+        double r = halfDiagonal + margin;
+        double theta = spawnRand.nextDouble() * 2 * Math.PI;
+        double sx = wrapX(viewCenterX + Math.cos(theta) * r);
+        double sy = wrapY(viewCenterY + Math.sin(theta) * r);
+        return new double[]{sx, sy};
+    }
+
+    /**
+     * Signed shortest wrapped delta from x1 toward x2, in [-WORLD_WIDTH/2, +WORLD_WIDTH/2].
+     * Used for steering/aiming across the wrap seam.
+     */
+    public static double wrappedDx(double x1, double x2) {
+        double d = x2 - x1;
+        double half = WORLD_WIDTH / 2.0;
+        while (d > half) d -= WORLD_WIDTH;
+        while (d < -half) d += WORLD_WIDTH;
+        return d;
+    }
+
+    /**
+     * Signed shortest wrapped delta from y1 toward y2, in [-WORLD_HEIGHT/2, +WORLD_HEIGHT/2].
+     */
+    public static double wrappedDy(double y1, double y2) {
+        double d = y2 - y1;
+        double half = WORLD_HEIGHT / 2.0;
+        while (d > half) d -= WORLD_HEIGHT;
+        while (d < -half) d += WORLD_HEIGHT;
+        return d;
     }
 
     /**

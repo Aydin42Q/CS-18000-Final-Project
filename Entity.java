@@ -22,6 +22,12 @@ public abstract class Entity {
     protected int health;
     protected boolean alive = true;
 
+    /**
+     * Mass used when resolving physical collisions (arbitrary units). Heavier
+     * entities are deflected less by an impact; defaults to 1.0.
+     */
+    protected double mass = 1.0;
+
     /** Distance from the centre to the nose/muzzle, used as a projectile spawn offset. */
     protected double noseOffset;
 
@@ -64,6 +70,14 @@ public abstract class Entity {
     }
 
     /**
+     * Removes this entity from the world immediately (e.g. a projectile that has
+     * collided). Independent of health.
+     */
+    public void despawn() {
+        alive = false;
+    }
+
+    /**
      * Applies damage; the entity dies (and stops being drawn/updated) at zero health.
      */
     public void takeDamage(int amount) {
@@ -81,7 +95,73 @@ public abstract class Entity {
         return World.wrappedDistance(x, y, other.x, other.y) < radius + other.radius;
     }
 
+    /**
+     * Sets the world position (wrapping it into bounds). Used by collision
+     * resolution to separate overlapping entities.
+     */
+    public void setPosition(double nx, double ny) {
+        this.x = World.wrapX(nx);
+        this.y = World.wrapY(ny);
+    }
+
+    /**
+     * Resolves a physical collision with {@code other} using an impulse along
+     * the (wrapped) line of centres, so the pair bounces off each other based
+     * on their momenta (mass × velocity). Both entities are pushed apart to
+     * remove any positional overlap, distributed by inverse mass. No damage is
+     * applied here — callers handle that per the SPEC collision matrix.
+     *
+     * @param other        the entity being collided with
+     * @param restitution  bounciness of the impact (0 = perfectly inelastic,
+     *                     1 = perfectly elastic)
+     */
+    public void bounceOff(Entity other, double restitution) {
+        // Vector from this entity's centre to the other's, wrapped for world edges.
+        double dx = World.wrappedDx(x, other.x);
+        double dy = World.wrappedDy(y, other.y);
+        double dist = Math.hypot(dx, dy);
+        if (dist < 1e-6) {
+            // Perfectly overlapping: pick an arbitrary normal to break the tie.
+            dx = 1; dy = 0; dist = 1;
+        }
+        double nx = dx / dist;
+        double ny = dy / dist;
+
+        double invMassA = 1.0 / mass;
+        double invMassB = 1.0 / other.mass;
+        double invMassSum = invMassA + invMassB;
+
+        // Positional correction: separate the overlap in proportion to inverse mass.
+        double overlap = radius + other.radius - dist;
+        if (overlap > 0) {
+            setPosition(x - nx * overlap * (invMassA / invMassSum),
+                        y - ny * overlap * (invMassA / invMassSum));
+            other.setPosition(other.x + nx * overlap * (invMassB / invMassSum),
+                              other.y + ny * overlap * (invMassB / invMassSum));
+        }
+
+        // Relative velocity along the normal; skip if already separating.
+        double rvx = other.vx - vx;
+        double rvy = other.vy - vy;
+        double velAlongNormal = rvx * nx + rvy * ny;
+        if (velAlongNormal > 0) return;
+
+        // Impulse magnitude (equal and opposite along the normal).
+        double j = -(1.0 + restitution) * velAlongNormal / invMassSum;
+
+        vx -= j * invMassA * nx;
+        vy -= j * invMassA * ny;
+        other.vx += j * invMassB * nx;
+        other.vy += j * invMassB * ny;
+    }
+
+    /** Sets the collision mass (impulse response weight). */
+    protected void setMass(double m) {
+        this.mass = Math.max(1e-6, m);
+    }
+
     // --- Getters ---
+    public double getMass() { return mass; }
     public double getX() { return x; }
     public double getY() { return y; }
     public double getVx() { return vx; }

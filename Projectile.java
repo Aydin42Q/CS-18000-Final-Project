@@ -13,6 +13,7 @@ public class Projectile extends Entity {
     private static final Color COLOR = new Color(255, 80, 220); // neon magenta
 
     private double life; // seconds remaining
+    private final int damage; // damage dealt on hit
 
     /**
      * @param dirX, dirY unit firing direction (shooter heading)
@@ -20,9 +21,10 @@ public class Projectile extends Entity {
      * @param lifetime seconds before the projectile despawns
      */
     public Projectile(double x, double y, double dirX, double dirY,
-                      double shipVx, double shipVy, double lifetime) {
+                      double shipVx, double shipVy, double lifetime, int damage) {
         super(x, y, RADIUS, 1);
         this.life = lifetime;
+        this.damage = damage;
 
         double projVx = dirX * BASE_SPEED + shipVx;
         double projVy = dirY * BASE_SPEED + shipVy;
@@ -59,6 +61,7 @@ public class Projectile extends Entity {
     public double getY() { return y; }
     public double getVx() { return vx; }
     public double getVy() { return vy; }
+    public int getDamage() { return damage; }
 
     @Override
     public void draw(Graphics2D g2, int viewWidth, int viewHeight, int cameraX, int cameraY) {
