@@ -1,1 +1,9 @@
 *.class
+
+# Build / test output directories (produced by build.bat and test.bat)
+bin/
+testbin/
+
+# LibreOffice/Office temp lock files
+.LCK*~
+*.~lock.*#

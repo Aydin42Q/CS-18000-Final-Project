@@ -11,6 +11,9 @@ public class Player extends Entity {
     // --- Stats (base values per SPEC: 100 HP) ---
     public static final int MAX_HEALTH = 100;
 
+    /** Current maximum hit points (base {@link #MAX_HEALTH}, raised by permanent upgrades). */
+    private int maxHealth = MAX_HEALTH;
+
     // --- Physics tuning ---
     private static final double THRUST = 280.0;        // acceleration px/s^2
     private static final double TURN_SPEED = 3.6;      // radians/s
@@ -168,12 +171,48 @@ public class Player extends Entity {
         }
     }
 
+    /**
+     * Restores hit points from a health pickup (SPEC §9 / §14), clamped to the
+     * player's current maximum. A dead ship cannot be healed back to life by a
+     * pickup (revival is not a SPEC feature), so this is a no-op when the player
+     * is no longer {@code alive}.
+     *
+     * @param amount hit points to restore (non-positive amounts are ignored)
+     * @return the number of hit points actually restored
+     */
+    public int heal(int amount) {
+        if (!alive || amount <= 0) return 0;
+        int before = health;
+        health = Math.min(maxHealth, health + amount);
+        return health - before;
+    }
+
     public boolean isInvulnerable() {
         return invulnTimer > 0;
     }
 
+    public int getMaxHealth() { return maxHealth; }
+
     /**
-     * Resets the player to defaults (for restarting a run).
+     * Sets the maximum hit points (used to apply permanent health upgrades to a
+     * newly started run per SPEC §12). The current health is raised by the same
+     * amount so the bonus is felt immediately at the start of a run.
+     */
+    public void setMaxHealth(int newMax) {
+        int capped = Math.max(1, newMax);
+        int delta = capped - this.maxHealth;
+        this.maxHealth = capped;
+        if (delta > 0) {
+            this.health = Math.min(this.maxHealth, this.health + delta);
+        } else {
+            this.health = Math.min(this.health, this.maxHealth);
+        }
+    }
+
+    /**
+     * Resets the player to defaults (for restarting a run). Health refills to the
+     * current {@link #maxHealth} so permanent health upgrades carry into the new
+     * run, while velocity/heading/invulnerability are cleared.
      */
     public void reset(double x, double y) {
         this.x = x;
@@ -181,7 +220,7 @@ public class Player extends Entity {
         this.vx = 0;
         this.vy = 0;
         this.angle = 0;
-        this.health = MAX_HEALTH;
+        this.health = maxHealth;
         this.alive = true;
         this.thrusting = false;
         this.invulnTimer = 0;
