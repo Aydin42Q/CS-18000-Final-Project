@@ -93,29 +93,29 @@ and correctly affect newly started runs.
 
 | Requirement | Where to see it |
 |---|---|
-| At least ten meaningful JUnit tests | Run [`test.bat`](test.bat): 8 headless JUnit classes under [`tests`](tests) covering movement, collisions, weapons, projectiles, health, world and progression |
-| Movement tests | [`tests/PlayerMovementTest.java`](tests/PlayerMovementTest.java) (thrust, turning, drift, speed clamp) and [`tests/WorldTest.java`](tests/WorldTest.java) (wrapping) |
-| Collision tests | [`tests/CombatTest.java`](tests/CombatTest.java): damage/death, wrapped overlap detection, momentum-based bounce and separation |
-| Scoring or progression tests | [`tests/ProgressionTest.java`](tests/ProgressionTest.java): currency accrual, purchases and save/load |
+| At least ten meaningful JUnit tests | 8 headless JUnit classes covering movement, collisions, weapons, projectiles, health, world and progression |
+| Movement tests | [`PlayerMovementTest.java`](PlayerMovementTest.java) (thrust, turning, drift, speed clamp) and [`WorldTest.java`](WorldTest.java) (wrapping) |
+| Collision tests | [`CombatTest.java`](CombatTest.java): damage/death, wrapped overlap detection, momentum-based bounce and separation |
+| Scoring or progression tests | [`ProgressionTest.java`](ProgressionTest.java): currency accrual, purchases and save/load |
 | Victory and defeat tests | |
-| Game logic testable without opening a window | Logic classes are Swing-free; the whole suite runs headlessly via [`test.bat`](test.bat) without instantiating a window |
+| Game logic testable without opening a window | Logic classes are Swing-free |
 | All Java files in the top-level directory | |
-| Main.java entry point | [`src/Main.java`](src/Main.java) |
-| No Maven or Gradle dependencies | [`build.bat`](build.bat)/[`test.bat`](test.bat) compile with plain `javac`; the only dependency is the bundled JUnit console jar in [`lib`](lib) |
+| Main.java entry point | [`Main.java`](Main.java) |
+| No Maven or Gradle dependencies | Compiles with plain `javac`; the only dependency is the bundled JUnit console jar in [`lib`](lib) |
 | Compatible with Ed | Builds/runs with `javac` + `java` only; all graphics drawn in code (no external image files or paths) |
 | README.md compilation instructions | |
 | README.md running instructions | |
-| Continuous or turn-based game loop | Continuous ~60 FPS update/render loop in [`GamePanel.run()`](src/GamePanel.java:55) |
+| Continuous or turn-based game loop | Continuous ~60 FPS update/render loop in [`GamePanel.run()`](GamePanel.java:55) |
 
 ## Twist — Persistent and Temporary Upgrades
 
 | Requirement | Where to see it |
 |---|---|
-| Named additional feature | Persistent & temporary upgrades ([`ProgressionManager`](src/ProgressionManager.java:29)): banked money, permanent shop upgrades and sector unlocks that survive between runs and between launches |
+| Named additional feature | Persistent & temporary upgrades ([`ProgressionManager`](ProgressionManager.java:29)): banked money, permanent shop upgrades and sector unlocks that survive between runs and between launches |
 | Meaningful impact on gameplay | |
 | Accessible within one minute or performs meaningful background work | |
-| Independently testable rules | Purchase, insufficient-funds, max-rank and save/load rules are exercised headlessly in [`tests/ProgressionTest.java`](tests/ProgressionTest.java) |
-| At least three meaningful twist-related JUnit tests | 9 twist tests in [`tests/ProgressionTest.java`](tests/ProgressionTest.java) (currency, deduction, insufficient funds, rank caps, save/load, temp-unlock-not-saved, stat application) |
+| Independently testable rules | Purchase, insufficient-funds, max-rank and save/load rules are exercised headlessly in [`ProgressionTest.java`](ProgressionTest.java) |
+| At least three meaningful twist-related JUnit tests | 9 twist tests in [`ProgressionTest.java`](ProgressionTest.java) (currency, deduction, insufficient funds, rank caps, save/load, temp-unlock-not-saved, stat application) |
 | At least two twist-related decomposition steps | Decomposition steps 12 (permanent purchase logic), 13 (persistent saving/loading) and 14 (upgrade menu & stat application) |
 
 ## Additional Game Features
@@ -157,36 +157,36 @@ and correctly affect newly started runs.
 **Decomposition steps:** 2–3
 **Commit:** `1f5954f`
 
-- **Prompt(s):**
-- **Result:**
-- **Verified by:**
-- **Went wrong:**
+- Prompt(s): *Referencing the SPEC.md for design choices implement a base game environment with a player character rendered as a generic triangle type ship. Do not implement enemies or asteroids, only a game environment with movement and a player object*
+- Result: Accepted - *Zoo implemented a satisfactory physics system and game-world*
+- Verified by: Eyes, Gameplay - *I tested whether momentum is preserved afert releasing W, if turning works and directional velocity is preserved, that pressing S applied negative thrust rather than breaking, and that combined inputs worked. I also made sure the gameworld looked good enough.*
+- Went wrong: *Nothing*
 
 ### Entry 2 — World Wrapping and Camera
 **Decomposition step:** 4
 
-- **Prompt(s):**
-- **Result:**
-- **Verified by:**
-- **Went wrong:**
+- Prompt(s): *The player model dissapears when looping the world borders, fix this behavior.*
+- Result: Accepted - *Zoo figured out that the camera was incorrectly set to jump to the wrong coordinates on world loop, placing the player off screen. This was fixed by Zoo.*
+- Verified by: Eyes - *I tested that looping across the world border wouldn't incorrectly displace the player model.*
+- Went wrong: *The camera position was normalized into [0, WORLD_WIDTH] via World.wrapX in GamePanel.draw, but Player.draw computed screen position with x - cameraX. As the player wraps across the world seam (e.g. x ≈ 5 while cameraX jumps to ≈ 2505), that difference swings by a full world width, placing the ship thousands of pixels off-screen*
 
 ### Entry 3 — Scout Enemies and Collision Physics
 **Decomposition steps:** 6–7
 **Commit:** `a2153e0`
 
-- **Prompt(s):**
-- **Result:**
-- **Verified by:**
-- **Went wrong:**
+- Prompt(s): *Ok now I want you to implement 2 things: a Feature only for testing, and an enemy. Create an Enemy superclass that extends entity. Then create the first enemy for the Spec, the scout. The Scout should be shaped like a teardrop with the short end flattened, the short end being the thruster. Scouts should pursue the player and attempt to ram into them for contact damage. They should be able to scale as with all enemies, but they should start off with enough health to be killed with 3 shots from the cannon. Additionally, for testing purposes, make it so the P key spawns a scout within the game world testing environment,*
+- Result: Accepted - *Zoo implemented an enemy class and the scout enemy. Initially they seemed fine but after some testing I realized they had no mass and no enemy/enemy collision. I had to re-prompt it and tell it to focus on the spec to get it to fix this issue.*
+- Verified by: Eyes, Gameplay - *I spawned some enemies to see if they spawned outside player camera, I tested how gameplay felt, I tested multiple enemies at once, I tested that enemies could die, and I tested if they could damage the player.*
+- Went wrong: *Zoo implemeted enemies with no mass and interenemy collision*
 
 ### Entry 4 — Weapon Lock-On
 **Decomposition step:** 5
 **Commit:** `a2153e0`
 
-- **Prompt(s):**
-- **Result:**
-- **Verified by:**
-- **Went wrong:**
+- Prompt(s): *Currently the weapons fire straight from the nose of the player ship. Instead, make it so when enemies are within a 20 degree cone extending a set ammount (that can be modified by upgrades) from the ship, the pulse cannon locks onto enemies and fires in their direction. Other weapons will have different targeting ranges. When not locked on, display a faint marker for the targeting range*
+- Result: Accepted - *Zoo implemented the targeting cone perfectly, but what I specified was subpar. The 20 degrees was too small so i expanded it to 40.*
+- Verified by: Eyes, Gameplay - *I tested that the firing direction would change depending on enemy position, that it worked only in the cone, and how it felt to play with. Since it still felt kinda bad I expanded it.*
+- Went wrong: *I gave a specification that was not very good to Zoo*
 
 ### Entry 5 — TBD
 
