@@ -48,7 +48,7 @@ public class PulseCannon extends Weapon {
                     shooter.getVx(), shooter.getVy(),
                     LIFETIME, getDamage());
             spawned.add(p);
-            cooldownTimer = COOLDOWN;
+            cooldownTimer = effectiveCooldown(); // respects the rapid-fire power-up
         }
         return spawned;
     }

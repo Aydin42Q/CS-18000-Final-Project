@@ -26,7 +26,7 @@ Player movement is momentum based. W and S should provide foward and backwards t
 This is the collision matrix reflecting your existing choices.
 Collision	Physical response	Damage
 Player / Enemy	Bounce	Player
-Player / Asteroid	Bounce	Player
+Player / Asteroid	Bounce	Both
 Enemy / Enemy	Bounce	None
 Enemy / Asteroid	Bounce	Both
 
@@ -37,7 +37,7 @@ Enemy projectile / Asteroid	Projectile destroyed	Asteroid
 
 Asteroid / Asteroid	Bounce without damage
 Enemy projectile / Enemy	Pass through without damage
-Player / Asteroid	Only player takes damage
+Player / Asteroid	Both take damage
 Player / Enemy	Only player takes damage
 
 

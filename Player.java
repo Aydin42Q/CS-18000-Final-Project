@@ -1,10 +1,17 @@
 import java.awt.*;
+import java.util.EnumMap;
+import java.util.Map;
 
 /**
  * The player's ship. Extends {@link Entity} for shared spatial/combat state and
  * adds momentum-based physics: thrust adds velocity, turning rotates heading,
  * and velocity is dampened slightly so the ship drifts. Rendered as a neon
  * triangle with an engine glow when thrusting.
+ *
+ * <p>Also owns temporary {@link PowerUpType} effects dropped by asteroids
+ * (SPEC §9): each active power-up is a countdown timer, ticked every frame. The
+ * rapid-fire effect is surfaced to weapons via {@link #getFireRateMultiplier()},
+ * and the invulnerability effect widens {@link #isInvulnerable()}.
  */
 public class Player extends Entity {
 
@@ -29,7 +36,13 @@ public class Player extends Entity {
     private static final Color SHIP_COLOR = new Color(0, 255, 200); // neon cyan-green
 
     private boolean thrusting = false;
-    private double invulnTimer = 0; // >0 while immune to damage
+    private double invulnTimer = 0; // >0 while immune to damage (post-hit grace)
+
+    /** Free-running clock (seconds) driving the invulnerability shimmer animation. */
+    private double renderClock = 0;
+
+    /** Remaining seconds for each active temporary power-up (SPEC §9). */
+    private final Map<PowerUpType, Double> powerTimers = new EnumMap<>(PowerUpType.class);
 
     public Player(double x, double y) {
         super(x, y, SHIP_WIDTH / 2.0, MAX_HEALTH);
@@ -45,11 +58,20 @@ public class Player extends Entity {
      */
     public void update(double dt, boolean forward, boolean backward, boolean left, boolean right) {
         this.thrusting = forward;
+        renderClock += dt;
 
         // Tick down invulnerability window
         if (invulnTimer > 0) {
             invulnTimer -= dt;
             if (invulnTimer < 0) invulnTimer = 0;
+        }
+
+        // Tick down active temporary power-ups, expiring any that run out.
+        if (!powerTimers.isEmpty()) {
+            for (Map.Entry<PowerUpType, Double> e : powerTimers.entrySet()) {
+                e.setValue(e.getValue() - dt);
+            }
+            powerTimers.entrySet().removeIf(e -> e.getValue() <= 0);
         }
 
         // Turning
@@ -154,6 +176,16 @@ public class Player extends Entity {
         g.setStroke(new BasicStroke(2f));
         g.draw(ship);
 
+        // Invulnerability shimmer: a pulsing ring while immune to damage (the
+        // post-hit grace window or an active INVULNERABILITY power-up).
+        if (isInvulnerable()) {
+            double pulse = 0.5 + 0.5 * Math.sin(renderClock * 18.0);
+            int ringR = (int) (SHIP_LENGTH * 0.7 + pulse * 3);
+            g.setColor(new Color(0, 255, 200, 60 + (int) (120 * pulse)));
+            g.setStroke(new BasicStroke(2f));
+            g.drawOval(-ringR, -ringR, ringR * 2, ringR * 2);
+        }
+
         g.dispose();
     }
 
@@ -164,11 +196,52 @@ public class Player extends Entity {
      */
     @Override
     public void takeDamage(int amount) {
-        if (invulnTimer > 0) return;
+        if (isInvulnerable()) return;
         super.takeDamage(amount);
         if (alive) {
             invulnTimer = INVULN_TIME;
         }
+    }
+
+    /**
+     * Activates a temporary power-up (SPEC §9), resetting its countdown to the
+     * type's base duration. Re-applying an already-active effect simply refreshes
+     * (does not stack) its timer, which is the intended behaviour for pickups.
+     */
+    public void applyPowerUp(PowerUpType type) {
+        if (type == null) return;
+        powerTimers.put(type, type.duration);
+    }
+
+    /** True while {@code type} is currently active on the player. */
+    public boolean hasPowerUp(PowerUpType type) {
+        Double t = powerTimers.get(type);
+        return t != null && t > 0;
+    }
+
+    /**
+     * Seconds remaining on an active power-up, or {@code 0} when it is not active.
+     * Used by the HUD to show a countdown chip per {@link PowerUpType}.
+     */
+    public double getPowerUpRemaining(PowerUpType type) {
+        Double t = powerTimers.get(type);
+        return t == null ? 0.0 : Math.max(0.0, t);
+    }
+
+    /**
+     * Combined weapon fire-rate multiplier from all active rapid-fire style
+     * power-ups (SPEC §9). Lower than 1 speeds up firing; returns 1 when none are
+     * active. Multipliers of any cadence-altering power-ups are compounded so a
+     * future stacking power-up works without touching this method.
+     */
+    public double getFireRateMultiplier() {
+        double mult = 1.0;
+        for (Map.Entry<PowerUpType, Double> e : powerTimers.entrySet()) {
+            if (e.getValue() > 0) {
+                mult *= e.getKey().fireRateMultiplier;
+            }
+        }
+        return mult;
     }
 
     /**
@@ -187,8 +260,12 @@ public class Player extends Entity {
         return health - before;
     }
 
+    /**
+     * True while immune to damage — either inside the post-hit grace window or
+     * under an active {@link PowerUpType#INVULNERABILITY} power-up.
+     */
     public boolean isInvulnerable() {
-        return invulnTimer > 0;
+        return invulnTimer > 0 || hasPowerUp(PowerUpType.INVULNERABILITY);
     }
 
     public int getMaxHealth() { return maxHealth; }
@@ -224,5 +301,6 @@ public class Player extends Entity {
         this.alive = true;
         this.thrusting = false;
         this.invulnTimer = 0;
+        this.powerTimers.clear();
     }
 }

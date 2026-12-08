@@ -24,6 +24,14 @@ public abstract class Weapon {
 
     protected double cooldownTimer = 0;
 
+    /**
+     * Multiplier applied to {@link #cooldown} when re-arming after a shot
+     * ({@code < 1} = faster firing). The {@link GamePanel} drives this each tick
+     * from the shooter's active rapid-fire power-ups (see
+     * {@link Player#getFireRateMultiplier()}); defaults to 1.0 (no change).
+     */
+    protected double fireRateMultiplier = 1.0;
+
     // --- Targeting / lock-on (mutable so upgrades can modify them) ---
     protected double targetingRange;       // px: how far the lock cone extends
     protected double coneDegrees;          // full angular width of the lock cone
@@ -133,15 +141,35 @@ public abstract class Weapon {
         if (cooldownTimer < 0) cooldownTimer = 0;
     }
 
+    /**
+     * The cooldown actually applied after a shot: the base cadence scaled by the
+     * current fire-rate multiplier. Subclasses set {@code cooldownTimer} from this
+     * instead of the raw {@link #cooldown} so power-ups take effect.
+     */
+    protected double effectiveCooldown() {
+        return cooldown * fireRateMultiplier;
+    }
+
+    /**
+     * Sets the fire-rate multiplier for this weapon's cooldown (clamped to a sane
+     * {@code > 0} range so a stacking effect can never make a weapon fire instantly
+     * or freeze). Called by the {@link GamePanel} from the player's power-up state.
+     */
+    public void setFireRateMultiplier(double mult) {
+        if (!Double.isFinite(mult)) mult = 1.0;
+        this.fireRateMultiplier = Math.max(0.05, Math.min(5.0, mult));
+    }
+
     /** True when the weapon has finished cooling down and can fire again. */
     protected boolean isReady() {
         return cooldownTimer <= 0;
     }
 
-    /** Clears the cooldown and lock state (e.g. when a run restarts). */
+    /** Clears the cooldown, lock state and any fire-rate effect (run restart). */
     public void reset() {
         cooldownTimer = 0;
         lockedOn = false;
+        fireRateMultiplier = 1.0;
     }
 
     public String getName() { return name; }

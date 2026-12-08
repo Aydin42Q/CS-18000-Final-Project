@@ -168,7 +168,7 @@ and correctly affect newly started runs.
 - Prompt(s): *The player model dissapears when looping the world borders, fix this behavior.*
 - Result: Accepted - *Zoo figured out that the camera was incorrectly set to jump to the wrong coordinates on world loop, placing the player off screen. This was fixed by Zoo.*
 - Verified by: Eyes - *I tested that looping across the world border wouldn't incorrectly displace the player model.*
-- Went wrong: *The camera position was normalized into [0, WORLD_WIDTH] via World.wrapX in GamePanel.draw, but Player.draw computed screen position with x - cameraX. As the player wraps across the world seam (e.g. x ≈ 5 while cameraX jumps to ≈ 2505), that difference swings by a full world width, placing the ship thousands of pixels off-screen*
+- Went wrong: Capability Limit - *The camera position was normalized into [0, WORLD_WIDTH] via World.wrapX in GamePanel.draw, but Player.draw computed screen position with x - cameraX. As the player wraps across the world seam (e.g. x ≈ 5 while cameraX jumps to ≈ 2505), that difference swings by a full world width, placing the ship thousands of pixels off-screen*
 
 ### Entry 3 — Scout Enemies and Collision Physics
 **Decomposition steps:** 6–7
@@ -177,7 +177,7 @@ and correctly affect newly started runs.
 - Prompt(s): *Ok now I want you to implement 2 things: a Feature only for testing, and an enemy. Create an Enemy superclass that extends entity. Then create the first enemy for the Spec, the scout. The Scout should be shaped like a teardrop with the short end flattened, the short end being the thruster. Scouts should pursue the player and attempt to ram into them for contact damage. They should be able to scale as with all enemies, but they should start off with enough health to be killed with 3 shots from the cannon. Additionally, for testing purposes, make it so the P key spawns a scout within the game world testing environment,*
 - Result: Accepted - *Zoo implemented an enemy class and the scout enemy. Initially they seemed fine but after some testing I realized they had no mass and no enemy/enemy collision. I had to re-prompt it and tell it to focus on the spec to get it to fix this issue.*
 - Verified by: Eyes, Gameplay - *I spawned some enemies to see if they spawned outside player camera, I tested how gameplay felt, I tested multiple enemies at once, I tested that enemies could die, and I tested if they could damage the player.*
-- Went wrong: *Zoo implemeted enemies with no mass and interenemy collision*
+- Went wrong: Capability Limit - *Zoo implemeted enemies with no mass and interenemy collision*
 
 ### Entry 4 — Weapon Lock-On
 **Decomposition step:** 5
@@ -186,14 +186,15 @@ and correctly affect newly started runs.
 - Prompt(s): *Currently the weapons fire straight from the nose of the player ship. Instead, make it so when enemies are within a 20 degree cone extending a set ammount (that can be modified by upgrades) from the ship, the pulse cannon locks onto enemies and fires in their direction. Other weapons will have different targeting ranges. When not locked on, display a faint marker for the targeting range*
 - Result: Accepted - *Zoo implemented the targeting cone perfectly, but what I specified was subpar. The 20 degrees was too small so i expanded it to 40.*
 - Verified by: Eyes, Gameplay - *I tested that the firing direction would change depending on enemy position, that it worked only in the cone, and how it felt to play with. Since it still felt kinda bad I expanded it.*
-- Went wrong: *I gave a specification that was not very good to Zoo*
+- Went wrong: Spec Gap - *I gave a specification that was not very good to Zoo*
 
-### Entry 5 — TBD
+### Entry 5 — Asteroids and Pickups
+**Decomposition step:** 8
 
-- **Prompt(s):**
-- **Result:**
-- **Verified by:**
-- **Went wrong:**
+- Prompt(s): *Ok now referencing the spec, implement Asteroids as an extension of the entity class. Make asteroids spawn randomly and not too densely, make their shape irregular and randomly rendered, and make them drop 1 of three things, or nothing. Either a coin (1, 5, 25, or 100 as the levels scale), health (5, 10, 20, 50), or a powerup (rapid fire and invulnerability, with a framework for more). Asteroid collisions should do damage based on velocity, similar to the scout.* Then *change it and the spec to have both asteroids and players damaged on collision*, and *the powerups stutter and throw errors.*
+- Result: Accepted - *Zoo built the asteroid entity with irregular random shapes, drift physics and velocity-based damage, plus a tiered coin/health/powerup drop system on an extensible framework. It implemented most things well, though the game froze when picking up a powerup. The powerup error took two rounds: first Zoo made a modelLock for the render/update race, then it fixed the real problem, an invalid `%0.1f` HUD format string that threw every frame a powerup was active.*
+- Verified by: JUnit, Gameplay - *67 tests pass including 12 new asteroid/powerup cases. I confirmed coins, health and asteroids work, reproduced the powerup stutter, and verified powerups now apply and expire cleanly.*
+- Went wrong: Capability Limit - *Zoo introduced an invalid `%0.1f` format string, and the update/render threading race; all only surfaced once a powerup was picked up.*
 
 ### Entry 6 — TBD
 
