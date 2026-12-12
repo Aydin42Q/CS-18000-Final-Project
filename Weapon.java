@@ -2,56 +2,70 @@ import java.util.List;
 
 /**
  * Abstract superclass for all weapons (Pulse Cannon and any future weapon).
- * It owns the shared timing/cooldown model, damage value, and a generic
- * lock-on targeting model so that every weapon fires on an independent cooldown
- * and emits {@link Projectile}s from an {@link Entity} shooter.
+ * It owns the shared timing/cooldown model, the rank-driven stat model, and a
+ * generic lock-on targeting model so that every weapon fires on an independent
+ * cooldown and emits {@link Projectile}s from an {@link Entity} shooter.
+ *
+ * <p><b>Ranks (SPEC §7 / §10):</b> a weapon improves by increasing its {@code rank}
+ * toward {@link WeaponType#MAX_RANK}. All rank statistics are read from the weapon's
+ * static {@link WeaponType} table, so upgrades are deterministic and consistent
+ * (unlike randomized stat offers). Milestone ranks (3/5/8) additionally change the
+ * qualitative firing model — more projectiles, piercing — which concrete subclasses
+ * implement by consulting {@link #getProjectilesPerShot()}, {@link #getSpreadDegrees()}
+ * and {@link #isPiercing()}.
+ *
+ * <p><b>Global scaling:</b> run stat upgrades such as {@code GLOBAL_DAMAGE} are pushed
+ * in via {@link #setDamageMultiplier(double)} each tick, layered on top of the rank
+ * damage. Rapid-fire power-ups keep using {@link #setFireRateMultiplier(double)}.
  *
  * <p>Targeting: each weapon defines a targeting {@code range} and a forward
- * {@code coneDegrees} window. On every tick the weapon scans the candidate
- * targets (enemies) and, when one sits inside that cone and within range, it
- * "locks on" and the subclass fires toward the locked target instead of
- * straight ahead. {@code range} and {@code coneDegrees} are deliberately not
- * final so upgrades can widen/extend them. Concrete subclasses call
- * {@link #acquireTarget(Entity, List)} from their {@link #update} and consult
- * {@link #isLockedOn()} / {@link #getLockedDirection(Entity)} to choose a
- * firing direction.
+ * {@code coneDegrees} window. On every tick the weapon scans the candidate targets
+ * (enemies) and, when one sits inside that cone and within range, it "locks on" and
+ * the subclass fires toward the locked target instead of straight ahead. Concrete
+ * subclasses call {@link #acquireTarget(Entity, List)} from their {@link #update}.
  */
 public abstract class Weapon {
 
-    protected final String name;
-    protected final double cooldown;   // seconds between shots
-    protected final int damage;        // damage each projectile deals
+    /** The static definition (name, colour, per-rank stat tables) backing this weapon. */
+    protected final WeaponType type;
+    /** Current improvement level, 1..{@link WeaponType#MAX_RANK}. */
+    protected int rank = 1;
+
+    // --- Base (rank-1) tuning supplied by the subclass ---
+    protected final double baseCooldown;       // seconds between shots at rank 1
+    protected final double baseTargetingRange; // px lock range at rank 1
+    protected final double coneDegrees;        // full angular width of the lock cone
 
     protected double cooldownTimer = 0;
 
     /**
-     * Multiplier applied to {@link #cooldown} when re-arming after a shot
-     * ({@code < 1} = faster firing). The {@link GamePanel} drives this each tick
-     * from the shooter's active rapid-fire power-ups (see
-     * {@link Player#getFireRateMultiplier()}); defaults to 1.0 (no change).
+     * Multiplier applied by active rapid-fire power-ups ({@code < 1} = faster).
+     * Driven each tick by the {@link GamePanel} from {@link Player#getFireRateMultiplier()}.
      */
     protected double fireRateMultiplier = 1.0;
 
-    // --- Targeting / lock-on (mutable so upgrades can modify them) ---
-    protected double targetingRange;       // px: how far the lock cone extends
-    protected double coneDegrees;          // full angular width of the lock cone
+    /**
+     * Multiplier applied to per-shot damage by the global-damage run stat
+     * ({@code > 1} = stronger). Driven each tick from the {@link Player}.
+     */
+    protected double damageMultiplier = 1.0;
+
+    // --- Targeting / lock-on (mutable so range stays upgrade-aware) ---
     protected boolean lockedOn = false;    // true when a target currently sits in the cone
     protected double lockedX;              // world position of the locked target
     protected double lockedY;
 
     /**
-     * @param name            display name of the weapon
-     * @param cooldown        seconds between shots
-     * @param damage          damage per shot
-     * @param targetingRange  lock cone range in px (upgradeable)
-     * @param coneDegrees     full width of the lock cone in degrees (upgradeable)
+     * @param type              the weapon's static catalogue entry
+     * @param baseCooldown      rank-1 seconds between shots
+     * @param baseTargetingRange rank-1 lock cone range in px
+     * @param coneDegrees       full width of the lock cone in degrees
      */
-    protected Weapon(String name, double cooldown, int damage,
-                     double targetingRange, double coneDegrees) {
-        this.name = name;
-        this.cooldown = cooldown;
-        this.damage = damage;
-        this.targetingRange = targetingRange;
+    protected Weapon(WeaponType type, double baseCooldown,
+                     double baseTargetingRange, double coneDegrees) {
+        this.type = type;
+        this.baseCooldown = baseCooldown;
+        this.baseTargetingRange = baseTargetingRange;
         this.coneDegrees = coneDegrees;
     }
 
@@ -60,28 +74,20 @@ public abstract class Weapon {
      * spawns new projectiles from the given shooter. Implementations should first
      * run {@link #acquireTarget(Entity, List)} to refresh the lock state.
      *
-     * @param dt      time step in seconds
-     * @param firing  whether the owner is currently pulling the trigger
-     * @param shooter the entity firing this weapon
-     * @param targets candidate entities to lock onto (typically the live enemies)
-     * @return the newly spawned projectiles (usually empty or a single burst)
+     * @return the newly spawned projectiles (a burst may be several)
      */
     public abstract List<Projectile> update(double dt, boolean firing, Entity shooter,
                                              List<? extends Entity> targets);
 
     /**
-     * Scans {@code targets} and selects the nearest one that lies within
-     * {@code targetingRange} and inside the forward lock cone
-     * ({@code coneDegrees} wide, centred on the shooter's heading). Updates
-     * {@link #isLockedOn()} and stores the chosen target position for the
-     * subclass to aim at. Safe across world-wrap seams.
-     *
-     * @return true if a target was acquired this tick
+     * Scans {@code targets} and selects the nearest one within {@link #getTargetingRange()}
+     * and inside the forward lock cone. Safe across world-wrap seams.
      */
     protected boolean acquireTarget(Entity shooter, List<? extends Entity> targets) {
         lockedOn = false;
         if (targets == null || targets.isEmpty()) return false;
 
+        double range = getTargetingRange();
         double halfCone = Math.toRadians(coneDegrees) / 2.0;
         double bestDist = Double.MAX_VALUE;
         Entity best = null;
@@ -91,14 +97,13 @@ public abstract class Weapon {
             double dx = World.wrappedDx(shooter.getX(), t.getX());
             double dy = World.wrappedDy(shooter.getY(), t.getY());
             double dist = Math.hypot(dx, dy);
-            if (dist > targetingRange) continue;
+            if (dist > range) continue;
 
             // Angle to target in the same convention as Entity.angle (0 = up, +CW).
             double toTarget = Math.atan2(dx, -dy);
             double delta = normalizeAngle(toTarget - shooter.getAngle());
             if (Math.abs(delta) > halfCone) continue;
 
-            // Prefer the closest target inside the cone.
             if (dist < bestDist) {
                 bestDist = dist;
                 best = t;
@@ -115,8 +120,7 @@ public abstract class Weapon {
 
     /**
      * Unit firing direction for the shooter: toward the locked target when
-     * {@link #isLockedOn()} is true, otherwise straight along the shooter heading.
-     * Returned as {dirX, dirY} for use by {@link Projectile}.
+     * {@link #isLockedOn()}, otherwise straight along the shooter heading.
      */
     protected double[] getLockedDirection(Entity shooter) {
         if (lockedOn) {
@@ -126,6 +130,12 @@ public abstract class Weapon {
             if (len > 1e-6) return new double[]{dx / len, dy / len};
         }
         return new double[]{Math.sin(shooter.getAngle()), -Math.cos(shooter.getAngle())};
+    }
+
+    /** Rotates a unit direction {@code (dx,dy)} by {@code radians}. */
+    protected static double[] rotateDir(double dx, double dy, double radians) {
+        double c = Math.cos(radians), s = Math.sin(radians);
+        return new double[]{dx * c - dy * s, dx * s + dy * c};
     }
 
     /** Wraps an angle difference (radians) into [-PI, PI]. */
@@ -142,22 +152,23 @@ public abstract class Weapon {
     }
 
     /**
-     * The cooldown actually applied after a shot: the base cadence scaled by the
-     * current fire-rate multiplier. Subclasses set {@code cooldownTimer} from this
-     * instead of the raw {@link #cooldown} so power-ups take effect.
+     * The cooldown actually applied after a shot: the rank cadence scaled by the
+     * current fire-rate power-up multiplier.
      */
     protected double effectiveCooldown() {
-        return cooldown * fireRateMultiplier;
+        return baseCooldown * type.cooldownMultAt(rank) * fireRateMultiplier;
     }
 
-    /**
-     * Sets the fire-rate multiplier for this weapon's cooldown (clamped to a sane
-     * {@code > 0} range so a stacking effect can never make a weapon fire instantly
-     * or freeze). Called by the {@link GamePanel} from the player's power-up state.
-     */
+    /** Sets the fire-rate multiplier for this weapon's cooldown (clamped to a sane range). */
     public void setFireRateMultiplier(double mult) {
         if (!Double.isFinite(mult)) mult = 1.0;
         this.fireRateMultiplier = Math.max(0.05, Math.min(5.0, mult));
+    }
+
+    /** Sets the global damage multiplier applied to each shot (from the {@code GLOBAL_DAMAGE} stat). */
+    public void setDamageMultiplier(double mult) {
+        if (!Double.isFinite(mult) || mult <= 0) mult = 1.0;
+        this.damageMultiplier = mult;
     }
 
     /** True when the weapon has finished cooling down and can fire again. */
@@ -165,21 +176,59 @@ public abstract class Weapon {
         return cooldownTimer <= 0;
     }
 
-    /** Clears the cooldown, lock state and any fire-rate effect (run restart). */
+    /**
+     * Raises this weapon one rank toward {@link WeaponType#MAX_RANK}.
+     * @return {@code true} if the rank actually increased (false when already maxed)
+     */
+    public boolean upgradeRank() {
+        if (rank >= WeaponType.MAX_RANK) return false;
+        rank++;
+        return true;
+    }
+
+    /** Clears the cooldown, lock state and transient multipliers (run restart). */
     public void reset() {
         cooldownTimer = 0;
         lockedOn = false;
         fireRateMultiplier = 1.0;
+        damageMultiplier = 1.0;
     }
 
-    public String getName() { return name; }
-    public double getCooldown() { return cooldown; }
-    public int getDamage() { return damage; }
+    // --- Read-only stat views (rank + global multipliers composed) ---
+
+    /** The per-shot damage at the current rank, scaled by the global damage stat. */
+    public int getDamage() {
+        return Math.max(1, (int) Math.round(type.damageAt(rank) * damageMultiplier));
+    }
+
+    /** Rank-indexed projectile count for the next volley (the multi-shot milestones raise this). */
+    public int getProjectilesPerShot() {
+        return type.projectilesAt(rank);
+    }
+
+    /** Total angular spread (degrees) across a volley; 0 for a single shot. */
+    public double getSpreadDegrees() {
+        return type.spreadDegreesAt(rank);
+    }
+
+    /**
+     * Whether bolts pass through targets. The Pulse Cannon unlocks this at its rank-5
+     * milestone; subclasses may override for other qualitative models.
+     */
+    public boolean isPiercing() {
+        return rank >= 5;
+    }
+
+    public WeaponType getType() { return type; }
+    public int getRank() { return rank; }
+    public boolean isMaxRank() { return rank >= WeaponType.MAX_RANK; }
+    public String getName() { return type.displayName; }
+    public double getCooldown() { return baseCooldown; }
 
     /** True when an enemy currently sits inside this weapon's lock cone. */
     public boolean isLockedOn() { return lockedOn; }
-    /** Current lock cone range in px (may be widened by upgrades). */
-    public double getTargetingRange() { return targetingRange; }
+    /** Current lock cone range in px (base widened by the rank's range bonus). */
+    public double getTargetingRange() { return baseTargetingRange + type.rangeBonusAt(rank); }
     /** Half-angle of the lock cone in radians, for drawing the range marker. */
     public double getTargetingHalfCone() { return Math.toRadians(coneDegrees) / 2.0; }
 }

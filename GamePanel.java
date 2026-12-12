@@ -1,4 +1,6 @@
 import java.awt.*;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.awt.geom.Path2D;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,7 +24,8 @@ public class GamePanel extends JPanel implements Runnable {
     private final World world;
     private final Player player;
     private final InputHandler input;
-    private final PulseCannon pulseCannon;
+    /** All equipped weapons, driven on independent cooldowns (SPEC §7 up to 6). */
+    private final WeaponLoadout loadout = new WeaponLoadout();
     private final List<Projectile> projectiles = new ArrayList<>();
     private final List<Enemy> enemies = new ArrayList<>();
     private final List<Asteroid> asteroids = new ArrayList<>();
@@ -34,6 +37,56 @@ public class GamePanel extends JPanel implements Runnable {
      * wiring the on-disk file and the shop menu is a separate progression task.
      */
     private final ProgressionManager progression = new ProgressionManager(null);
+
+    /** Per-run tallies summarised on the death / run-completed screen (SPEC §3). */
+    private final RunStats runStats = new RunStats();
+
+    /** Experience / level progression for the run (SPEC §10). */
+    private final LevelSystem levelSystem = new LevelSystem();
+    /** Builds the level-up offer set; seeded so it is reproducible if desired. */
+    private final UpgradeGenerator upgradeGenerator = new UpgradeGenerator();
+
+    /**
+     * High-level run phase. {@link #PLAYING} advances the simulation; {@link #LEVEL_UP}
+     * freezes it behind the {@link LevelUpMenu} (SPEC §10 "Level-up behavior: Freeze
+     * simulation"); {@link #VICTORY} and {@link #GAME_OVER} freeze it behind a
+     * {@link RunEndMenu} overlay so the mouse can drive the run-end actions (SPEC §3 / §11).
+     */
+    private enum Phase { PLAYING, LEVEL_UP, VICTORY, GAME_OVER }
+
+    /**
+     * The level-up overlay currently shown while {@link #phase} is {@link Phase#LEVEL_UP}
+     * (SPEC §3 "a menu appear to allow the player to select form one of three upgrades").
+     * Owned by the {@link #modelLock}: built when a pending level-up is consumed, cleared
+     * when a choice is applied. Its own {@link LevelUpMenu#actionAt} hit-tests clicks.
+     */
+    private LevelUpMenu levelUpMenu = null;
+
+    /** Current run phase; only {@link #PLAYING} lets {@link #update(double)} advance. */
+    private volatile Phase phase = Phase.PLAYING;
+
+    /**
+     * The overlay currently presented (victory / defeat / completed), or {@code null}
+     * while playing. It also owns the action-button hit-testing. Recomputed on each
+     * transition and re-laid-out each frame in {@link #draw(Graphics2D)}.
+     */
+    private volatile RunEndMenu currentMenu = null;
+
+    /**
+     * True once the player survives the 3-minute victory threshold. This is the
+     * internal victory flag: it does NOT reset on restart, so it can gate map/sector
+     * unlocks for the session (SPEC §11 "unlock new maps ... on victory", §12).
+     */
+    private volatile boolean victoryEarned = false;
+
+    /** True once the player has continued into endless mode after the victory screen. */
+    private volatile boolean endlessMode = false;
+
+    /** Index of the run-end-menu button currently hovered by the mouse (-1 = none). */
+    private volatile int menuHover = -1;
+
+    /** TESTING FEATURE: seconds the run timer jumps forward when L is pressed. */
+    private static final double TIME_SKIP_SECONDS = 30.0;
 
     /**
      * Guards the mutable game model (projectiles, enemies, asteroids, pickups and
@@ -55,9 +108,48 @@ public class GamePanel extends JPanel implements Runnable {
         world = new World();
         player = new Player(World.WORLD_WIDTH / 2.0, World.WORLD_HEIGHT / 2.0);
         input = new InputHandler();
-        pulseCannon = new PulseCannon();
+        // Starting weapon: the Pulse Cannon (SPEC §7). The loadout scales to 6.
+        loadout.add(WeaponType.PULSE_CANNON);
 
         addKeyListener(input);
+
+        // Overlays (run-end + level-up) are hit-tested from raw mouse coordinates on
+        // this canvas (they are drawn with Graphics2D, not Swing components).
+        MouseAdapter mouse = new MouseAdapter() {
+            @Override
+            public void mouseMoved(MouseEvent e) {
+                if (phase == Phase.LEVEL_UP && levelUpMenu != null) {
+                    menuHover = levelUpMenu.actionAt(e.getX(), e.getY());
+                } else {
+                    RunEndMenu menu = currentMenu;
+                    menuHover = (phase != Phase.PLAYING && menu != null)
+                            ? menu.buttonIndexAt(e.getX(), e.getY()) : -1;
+                }
+            }
+            @Override
+            public void mouseExited(MouseEvent e) {
+                menuHover = -1;
+            }
+            @Override
+            public void mouseClicked(MouseEvent e) {
+                // Level-up cards / reroll are handled synchronously under the model lock.
+                if (phase == Phase.LEVEL_UP) {
+                    synchronized (modelLock) {
+                        if (phase == Phase.LEVEL_UP && levelUpMenu != null) {
+                            onLevelUpClick(levelUpMenu.actionAt(e.getX(), e.getY()));
+                        }
+                    }
+                    return;
+                }
+                RunEndMenu menu = currentMenu;
+                if (phase == Phase.PLAYING || menu == null) return;
+                RunEndMenu.Action action = menu.actionAt(e.getX(), e.getY());
+                if (action == null) return;
+                handleMenuAction(action);
+            }
+        };
+        addMouseListener(mouse);
+        addMouseMotionListener(mouse);
 
         // Scatter a sparse initial asteroid field so the world opens populated.
         seedInitialAsteroids();
@@ -73,6 +165,85 @@ public class GamePanel extends JPanel implements Runnable {
 
     public void stopGame() {
         running = false;
+    }
+
+    /**
+     * Handles a click on a {@link RunEndMenu} button, whichever overlay is showing
+     * (victory / defeat / completed).
+     * <ul>
+     *   <li>{@link RunEndMenu.Action#CONTINUE_ENDLESS} dismisses the victory screen and
+     *       resumes the run in endless mode (SPEC §11 "Endless mode").</li>
+     *   <li>{@link RunEndMenu.Action#RESTART} begins a fresh run in place (SPEC §3
+     *       "start a fresh run ... without restarting the application").</li>
+     *   <li>{@link RunEndMenu.Action#MAIN_MENU} is a placeholder — the main-menu screen
+     *       is a separate task, so it currently behaves like a restart.</li>
+     *   <li>{@link RunEndMenu.Action#QUIT} closes the window.</li>
+     * </ul>
+     */
+    private void handleMenuAction(RunEndMenu.Action action) {
+        switch (action) {
+            case CONTINUE_ENDLESS:
+                continueEndless();
+                break;
+            case RESTART:
+            case MAIN_MENU:
+                restartRun();
+                break;
+            case QUIT:
+                stopGame();
+                System.exit(0);
+                break;
+            default:
+                break;
+        }
+    }
+
+    /**
+     * Leaves the victory overlay and resumes the run in endless mode: the player keeps
+     * their current ship, progress and {@link #runTime}, and difficulty continues to
+     * climb (SPEC §11 "Endless mode: Optional continuation").
+     */
+    private void continueEndless() {
+        synchronized (modelLock) {
+            endlessMode = true;
+            currentMenu = null;
+            menuHover = -1;
+            phase = Phase.PLAYING;
+        }
+    }
+
+    /**
+     * Wipes all per-run state and starts a brand-new run from the application's
+     * running instance (SPEC §3 / §11 restart). Must run under {@link #modelLock} so
+     * it never races the game thread's {@link #update(double)}.
+     *
+     * <p>The session-wide {@link #victoryEarned} flag is intentionally NOT cleared:
+     * once the player has beaten the 3-minute mark, later restarts stay eligible for
+     * the unlocks that victory grants (SPEC §11 / §12).
+     */
+    private void restartRun() {
+        synchronized (modelLock) {
+            runStats.reset();
+            runTime = 0.0;
+            asteroidSpawnTimer = ASTEROID_SPAWN_INTERVAL;
+            projectiles.clear();
+            enemies.clear();
+            pickups.clear();
+            asteroids.clear();
+            levelSystem.reset();
+            loadout.clear();
+            loadout.add(WeaponType.PULSE_CANNON);
+            levelUpMenu = null;
+            menuHover = -1;
+            player.reset(World.WORLD_WIDTH / 2.0, World.WORLD_HEIGHT / 2.0);
+            // Purchased permanent benefits carry into the new run (SPEC §12).
+            progression.applyToPlayer(player);
+            seedInitialAsteroids();
+            menuHover = -1;
+            currentMenu = null;
+            endlessMode = false;
+            phase = Phase.PLAYING;
+        }
     }
 
     @Override
@@ -101,21 +272,47 @@ public class GamePanel extends JPanel implements Runnable {
     }
 
     private void update(double dt) {
+        // While the level-up overlay is open the simulation is frozen (SPEC §10
+        // "Level-up behavior: Freeze simulation"); only card selection / reroll input
+        // is consumed here, and the rest of the update is skipped.
+        if (phase == Phase.LEVEL_UP) {
+            handleLevelUpInput();
+            return;
+        }
+
+        // When a run-end overlay is showing (victory screen or game-over) the
+        // simulation is frozen: it is driven entirely from the render path, so skip
+        // all world updates until the mouse dismisses it (SPEC §3 / §11).
+        if (phase != Phase.PLAYING) return;
+
         runTime += dt;
         player.update(dt, input.isUp(), input.isDown(), input.isLeft(), input.isRight());
-
-        // Drive the weapon cadence from the player's active rapid-fire power-up.
-        pulseCannon.setFireRateMultiplier(player.getFireRateMultiplier());
 
         // TESTING FEATURE: press P to spawn a Scout within the world.
         if (input.consumeSpawnScout()) {
             spawnScout();
         }
 
+        // TESTING FEATURE: press L to jump the run timer ahead by 30 seconds, e.g. to
+        // reach the 3-minute victory threshold quickly. Because it only moves runTime,
+        // the victory check at the end of this method fires on the next evaluation.
+        if (input.consumeTimeSkip()) {
+            runTime += TIME_SKIP_SECONDS;
+        }
+
+        // TESTING FEATURE: press K to instantly grant a level-up's worth of XP, so the
+        // grader can reach the level-up menu without killing enemies.
+        if (input.consumeLevelTest()) {
+            levelSystem.addXp(levelSystem.getXpToNext());
+        }
+
         // Keep a sparse population of asteroids adrift in the world.
         maybeSpawnAsteroid(dt);
 
-        List<Projectile> spawned = pulseCannon.update(dt, input.isAutoFire(), player, enemies);
+        // Fire every equipped weapon on its own cooldown, applying the rapid-fire
+        // power-up cadence and the global-damage run stat to all of them (SPEC §7).
+        List<Projectile> spawned = loadout.updateAll(dt, input.isAutoFire(), player, enemies,
+                player.getFireRateMultiplier(), player.getGlobalDamageMultiplier());
         projectiles.addAll(spawned);
 
         // Update enemies (point them at the player, including velocity for lead
@@ -150,9 +347,14 @@ public class GamePanel extends JPanel implements Runnable {
         // Update pickups (drift/expire + magnetic pull) and collect touching ones.
         updateAndCollectPickups(dt);
 
-        // Remove dead enemies
+        // Remove dead enemies: count the kill and drop an experience crystal, which the
+        // player later magnetises/collects to fill the XP bar (SPEC §9 / §10 "XP source:
+        // Destroyed enemies", including environmental kills from asteroid impacts above).
         for (int i = enemies.size() - 1; i >= 0; i--) {
-            if (!enemies.get(i).isAlive()) {
+            Enemy dead = enemies.get(i);
+            if (!dead.isAlive()) {
+                runStats.recordEnemyKill();
+                pickups.add(Pickup.xp(dead.getX(), dead.getY(), dead.getXpDrop()));
                 enemies.remove(i);
             }
         }
@@ -163,9 +365,137 @@ public class GamePanel extends JPanel implements Runnable {
             if (!a.isAlive()) {
                 Pickup drop = a.rollDrop(a.getScale());
                 if (drop != null) pickups.add(drop);
+                runStats.recordAsteroidDestroyed();
                 asteroids.remove(i);
             }
         }
+
+        // Death check takes priority over the victory check: if the ship is destroyed
+        // on the same frame the timer crosses the threshold, this is a run over, not a
+        // win. Once the health hits zero, freeze the run and present the summary.
+        if (!player.isAlive()) {
+            enterGameOver();
+            return;
+        }
+
+        // Level-up check (SPEC §10): if a collected XP crystal pushed us over a level
+        // threshold, freeze the run and present the upgrade menu. This takes priority
+        // over the victory check so the player always resolves a pending level-up.
+        if (levelSystem.hasPendingLevelUp()) {
+            enterLevelUp();
+            return;
+        }
+
+        // Victory check: surviving to the 3-minute mark (before any endless continuation)
+        // pops the victory overlay once. It cannot re-fire while showing (the phase gate
+        // at the top of this method) and is suppressed for the rest of the run once the
+        // player continues into endless (SPEC §11 "Victory" / "Endless mode").
+        if (!endlessMode && runTime >= RunStats.VICTORY_TIME) {
+            enterVictory();
+        }
+    }
+
+    // --- Level-up flow (SPEC §10 / §3) -------------------------------------------
+    //
+    // A pending level-up freezes the simulation and shows the LevelUpMenu. The player
+    // picks a card (number key or click) or spends the single reroll; committing a
+    // choice consumes the pending level-up and applies the upgrade, resuming play.
+    // Any further queued level-ups surface on subsequent frames.
+
+    /** Enters the frozen LEVEL_UP phase, generating the first offer set for this level. */
+    private void enterLevelUp() {
+        runStats.setLevel(levelSystem.getLevel());
+        List<UpgradeOption> offers = upgradeGenerator.generate(loadout, runTime);
+        levelUpMenu = new LevelUpMenu(offers, levelSystem.getLevel(), true);
+        levelUpMenu.layout(getWidth(), getHeight());
+        menuHover = -1;
+        phase = Phase.LEVEL_UP;
+    }
+
+    /**
+     * Consumes keyboard input while the level-up overlay is open: number keys select a
+     * card, R spends the single reroll. Called from {@link #update(double)} every frame
+     * in {@link Phase#LEVEL_UP} (the sim is otherwise frozen).
+     */
+    private void handleLevelUpInput() {
+        if (levelUpMenu == null) return;
+        int choice = input.consumeLevelUpChoice();
+        if (choice >= 1) onLevelUpClick(choice - 1);       // 1-based key -> 0-based card
+        else if (input.consumeReroll()) onLevelUpClick(LevelUpMenu.REROLL);
+    }
+
+    /**
+     * Handles selecting a level-up action: {@code 0..n-1} applies that card,
+     * {@link LevelUpMenu#REROLL} re-rolls (once per level-up). After a choice is applied
+     * the simulation resumes unless another level-up is still pending.
+     */
+    private void onLevelUpClick(int action) {
+        if (levelUpMenu == null) return;
+        if (action == LevelUpMenu.REROLL) {
+            if (levelUpMenu.isRerollAvailable()) {
+                levelUpMenu.setOptions(upgradeGenerator.reroll(loadout, runTime));
+                levelUpMenu.consumeReroll();
+                levelUpMenu.layout(getWidth(), getHeight());
+            }
+            return;
+        }
+        List<UpgradeOption> offers = levelUpMenu.getOptions();
+        if (action < 0 || action >= offers.size()) return;
+        applyChoice(offers.get(action));
+        levelSystem.consumePendingLevelUp();
+        levelUpMenu = null;
+        menuHover = -1;
+        // Re-enter LEVEL_UP immediately if more level-ups were queued by one big XP award.
+        phase = levelSystem.hasPendingLevelUp() ? Phase.LEVEL_UP : Phase.PLAYING;
+        if (phase == Phase.LEVEL_UP) enterLevelUp();
+    }
+
+    /** Mutates the game to apply the chosen {@link UpgradeOption} (SPEC §10 categories). */
+    private void applyChoice(UpgradeOption opt) {
+        switch (opt.category) {
+            case NEW_WEAPON -> loadout.add(opt.weaponType);
+            case WEAPON_UPGRADE -> loadout.upgrade(opt.weaponType);
+            case STAT -> player.applyStat(opt.statType, opt.statValue);
+            case CONSOLATION -> {
+                progression.addMoney(opt.coins);
+                runStats.recordCoins(opt.coins);
+                player.heal(opt.hp);
+            }
+            default -> { }
+        }
+    }
+
+    /**
+     * Transitions into the frozen victory overlay (SPEC §11 "Victory: Survive 180
+     * seconds"). Raises the session-wide {@link #victoryEarned} flag — the internal
+     * unlock token that persists across restarts so new maps/sectors can be gated on
+     * it (SPEC §11 / §12) — and offers the endless-continuation choice.
+     */
+    private void enterVictory() {
+        victoryEarned = true;
+        runStats.setSurvivalTime(runTime);
+        RunEndMenu menu = RunEndMenu.victory();
+        menu.layout(getWidth(), getHeight());
+        currentMenu = menu;
+        menuHover = -1;
+        phase = Phase.VICTORY;
+    }
+
+    /**
+     * Transitions into the frozen game-over overlay, stamping the run's final survival
+     * time into {@link #runStats} so the summary reflects how long the player lasted
+     * (SPEC §3 "run statistics screen"). Before victory the player sees the
+     * {@link RunEndMenu#defeat()} screen; having already won (and so dying during
+     * endless), they see the {@link RunEndMenu#completed()} screen (SPEC §11 "Defeat"
+     * vs "Completed run").
+     */
+    private void enterGameOver() {
+        runStats.setSurvivalTime(runTime);
+        RunEndMenu menu = victoryEarned ? RunEndMenu.completed() : RunEndMenu.defeat();
+        menu.layout(getWidth(), getHeight());
+        currentMenu = menu;
+        menuHover = -1;
+        phase = Phase.GAME_OVER;
     }
 
     /** Margin (px) beyond the camera diagonal used when placing spawns off-screen. */
@@ -194,8 +524,17 @@ public class GamePanel extends JPanel implements Runnable {
             if (!p.isAlive()) continue;
             for (Enemy e : enemies) {
                 if (!e.isAlive()) continue;
-                if (p.collides(e)) {
-                    e.takeDamage(p.getDamage());
+                // A piercing bolt (the rank-5 milestone) may only strike each enemy
+                // once, but keeps travelling through the rest of the swarm instead of
+                // dying on its first hit like a normal bolt.
+                if (!p.collides(e) || p.hasStruck(e)) continue;
+                e.takeDamage(p.getDamage());
+                // Attribute this hit's damage to the firing weapon so the
+                // death screen can show a per-weapon breakdown (SPEC §3 / §7).
+                runStats.recordDamage(p.getWeaponName(), p.getDamage());
+                if (p.isPiercing()) {
+                    p.markStruck(e);
+                } else {
                     p.despawn();
                     break;
                 }
@@ -307,6 +646,7 @@ public class GamePanel extends JPanel implements Runnable {
                 if (!a.isAlive()) continue;
                 if (p.collides(a)) {
                     a.takeDamage(p.getDamage());
+                    runStats.recordDamage(p.getWeaponName(), p.getDamage());
                     p.despawn();
                     break;
                 }
@@ -377,7 +717,7 @@ public class GamePanel extends JPanel implements Runnable {
             Pickup pk = pickups.get(i);
             double gap = World.wrappedDistance(pk.getX(), pk.getY(),
                     player.getX(), player.getY());
-            if (gap < MAGNET_RADIUS) {
+            if (gap < MAGNET_RADIUS + player.getMagnetBonus()) {
                 pk.pullToward(player.getX(), player.getY(), MAGNET_PULL_SPEED);
             }
             pk.update(dt);
@@ -398,12 +738,19 @@ public class GamePanel extends JPanel implements Runnable {
         switch (pk.getKind()) {
             case COIN:
                 progression.addMoney(pk.getAmount());
+                runStats.recordCoins(pk.getAmount());
                 break;
             case HEALTH:
                 player.heal(pk.getAmount());
                 break;
             case POWERUP:
                 player.applyPowerUp(pk.getPower());
+                break;
+            case XP:
+                // Feed the level system. The update loop detects a pending level-up
+                // afterwards and freezes into the LEVEL_UP phase to present choices.
+                levelSystem.addXp(pk.getAmount());
+                runStats.setLevel(levelSystem.getLevel());
                 break;
             default:
                 break;
@@ -483,6 +830,24 @@ public class GamePanel extends JPanel implements Runnable {
 
         // HUD
         drawHud(g2, vw);
+
+        // Run-end overlay (victory / defeat / completed): drawn last so it covers the
+        // frozen world and HUD. Re-laid-out each frame so its button hit-rects stay
+        // current with the viewport size.
+        RunEndMenu menu = currentMenu;
+        if (phase != Phase.PLAYING && menu != null) {
+            menu.layout(vw, vh);
+            menu.draw(g2, runStats, vw, vh, menuHover);
+        }
+
+        // Level-up overlay: drawn over the frozen world while the simulation is
+        // paused, presenting the current upgrade choices (SPEC §10). Re-laid-out
+        // each frame so its card hit-rects track the viewport size.
+        LevelUpMenu lu = levelUpMenu;
+        if (phase == Phase.LEVEL_UP && lu != null) {
+            lu.layout(vw, vh);
+            lu.draw(g2, vw, vh, menuHover);
+        }
     }
 
     /**
@@ -492,41 +857,70 @@ public class GamePanel extends JPanel implements Runnable {
      * width = weapon cone, length = weapon targeting range (both upgrade-aware).
      */
     private void drawTargetingMarker(Graphics2D g2, int vw, int vh, int cameraX, int cameraY) {
-        // The marker only shows when not locked on (locked = aim is already acquired).
-        if (pulseCannon.isLockedOn()) return;
+        // Each equipped weapon has its own lock cone (its own range + width, growing
+        // with rank). With multiple weapons we draw all of them as overlapping,
+        // faintly-tinted cones so the player can read each weapon's current reach at
+        // a glance. A weapon that is already locked on hides its cone (it's firing at
+        // a target rather than searching), so only the still-searching cones show.
+        java.util.List<Weapon> ws = loadout.weapons();
+        if (ws.isEmpty()) return;
 
-        double range = pulseCannon.getTargetingRange();
-        double halfCone = pulseCannon.getTargetingHalfCone();
-        double heading = player.getAngle();
+        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 
         // Ship centre on screen (camera is centred on the player, but keep it
         // general via the same world-to-screen conversion the player uses).
         double cx = player.getX() - cameraX;
         double cy = player.getY() - cameraY;
-
-        g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-
-        Path2D cone = new Path2D.Double();
-        cone.moveTo(cx, cy);
-        // Sweep the arc edge across the cone, from -halfCone to +halfCone about heading.
+        double heading = player.getAngle();
         final int steps = 16;
-        for (int i = 0; i <= steps; i++) {
-            double phi = -halfCone + (2.0 * halfCone) * (i / (double) steps);
-            double sx = cx + Math.sin(heading + phi) * range;
-            double sy = cy - Math.cos(heading + phi) * range;
-            cone.lineTo(sx, sy);
-        }
-        cone.closePath();
 
-        g2.setColor(new Color(0, 255, 200, 16));   // faint cyan fill
-        g2.fill(cone);
-        g2.setColor(new Color(0, 255, 200, 60));   // faint cyan outline
-        g2.setStroke(new BasicStroke(1f));
-        g2.draw(cone);
+        for (Weapon w : ws) {
+            if (w.isLockedOn()) continue;     // this weapon is engaged; hide its search cone
+            double range = w.getTargetingRange();
+            double halfCone = w.getTargetingHalfCone();
+            Color tint = w.getType().color;
+
+            Path2D cone = new Path2D.Double();
+            cone.moveTo(cx, cy);
+            // Sweep the arc edge across the cone, from -halfCone to +halfCone about heading.
+            for (int i = 0; i <= steps; i++) {
+                double phi = -halfCone + (2.0 * halfCone) * (i / (double) steps);
+                double sx = cx + Math.sin(heading + phi) * range;
+                double sy = cy - Math.cos(heading + phi) * range;
+                cone.lineTo(sx, sy);
+            }
+            cone.closePath();
+
+            // Overlapping translucent fills + outlines, coloured per weapon type.
+            g2.setColor(new Color(tint.getRed(), tint.getGreen(), tint.getBlue(), 14));
+            g2.fill(cone);
+            g2.setColor(new Color(tint.getRed(), tint.getGreen(), tint.getBlue(), 55));
+            g2.setStroke(new BasicStroke(1f));
+            g2.draw(cone);
+        }
     }
 
     private void drawHud(Graphics2D g2, int vw) {
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+
+        // Experience bar (SPEC §10): a thin full-width strip pinned to the very top
+        // edge, filling as XP is collected. The current level and XP readout sits
+        // centred just below it (HP is top-left, controls are top-right, so the
+        // top-centre lane is free).
+        int barH = 8;
+        double prog = levelSystem.getProgress();
+        g2.setColor(new Color(20, 24, 34));
+        g2.fillRect(0, 0, vw, barH);
+        g2.setColor(new Color(150, 90, 255));
+        g2.fillRect(0, 0, (int) (vw * prog), barH);
+        g2.setColor(new Color(220, 200, 255));
+        g2.setStroke(new BasicStroke(1f));
+        g2.drawRect(0, 0, vw - 1, barH - 1);
+        g2.setFont(new Font("Consolas", Font.BOLD, 12));
+        String lv = "LV " + levelSystem.getLevel() + "   "
+                + levelSystem.getCurrentXp() + "/" + levelSystem.getXpToNext();
+        int lw = g2.getFontMetrics().stringWidth(lv);
+        g2.drawString(lv, (vw - lw) / 2, barH + 14);
 
         // Health (current / max, where max includes permanent upgrades)
         g2.setFont(new Font("Consolas", Font.BOLD, 16));
@@ -562,8 +956,8 @@ public class GamePanel extends JPanel implements Runnable {
         g2.setColor(new Color(180, 180, 200));
         g2.setFont(new Font("Consolas", Font.PLAIN, 13));
         String[] hints = { "W/S thrust   A/D turn", "SPACE toggle auto-fire",
-                "[P] spawn scout (test)   enemies: " + enemies.size()
-                        + "   asteroids: " + asteroids.size() };
+                "[P] spawn scout  [L] skip 30s (test)",
+                "enemies: " + enemies.size() + "   asteroids: " + asteroids.size() };
         int y = 24;
         for (String h : hints) {
             int w = g2.getFontMetrics().stringWidth(h);

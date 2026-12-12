@@ -7,7 +7,7 @@ import java.awt.geom.Path2D;
  * pickup drifts briefly, is then drawn toward the player by the {@link GamePanel}
  * magnet, and applies its effect on contact.
  *
- * <p>Three kinds exist, matching the SPEC drop table:
+ * <p>Kinds, matching the SPEC drop table:
  * <ul>
  *   <li>{@link Kind#COIN} — bankable money (SPEC §12 currency). Its {@code amount}
  *       is the coin value (1 / 5 / 25 / 100, scaling with difficulty).</li>
@@ -15,6 +15,9 @@ import java.awt.geom.Path2D;
  *       (5 / 10 / 20 / 50).</li>
  *   <li>{@link Kind#POWERUP} — a temporary effect carried by {@code power}. The
  *       effect itself lives in the {@link PowerUpType} framework.</li>
+ *   <li>{@link Kind#XP} — experience crystal dropped by destroyed enemies
+ *       (SPEC §9 "Experience crystals" / §10 "XP source: Destroyed enemies"). Its
+ *       {@code amount} is the XP granted when collected by the {@link GamePanel}.</li>
  * </ul>
  *
  * <p>Pickups are not combatants: they have a large nominal health that is never
@@ -24,7 +27,7 @@ import java.awt.geom.Path2D;
 public class Pickup extends Entity {
 
     /** The three collectible categories an asteroid can drop (plus "nothing"). */
-    public enum Kind { COIN, HEALTH, POWERUP }
+    public enum Kind { COIN, HEALTH, POWERUP, XP }
 
     /** Pickup pickup-radius (px): contact within this of the ship centre collects it. */
     public static final double COLLECT_RADIUS = 14;
@@ -38,6 +41,7 @@ public class Pickup extends Entity {
     // Neon palette per kind.
     private static final Color COIN_COLOR = new Color(255, 205, 60);
     private static final Color HEALTH_COLOR = new Color(60, 255, 130);
+    private static final Color XP_COLOR = new Color(150, 110, 255);
 
     private final Kind kind;
     private final int amount;         // coin value OR heal amount (0 for powerups)
@@ -69,6 +73,11 @@ public class Pickup extends Entity {
     /** A temporary power-up pickup. */
     public static Pickup powerup(double x, double y, PowerUpType type) {
         return new Pickup(x, y, Kind.POWERUP, 0, type);
+    }
+
+    /** An experience crystal worth {@code value} XP, dropped by a destroyed enemy. */
+    public static Pickup xp(double x, double y, int value) {
+        return new Pickup(x, y, Kind.XP, Math.max(1, value), null);
     }
 
     /**
@@ -147,6 +156,22 @@ public class Pickup extends Entity {
                 double a = ICON_RADIUS * 0.85;
                 g.drawLine((int) -a, 0, (int) a, 0);
                 g.drawLine(0, (int) -a, 0, (int) a);
+                break;
+            }
+            case XP: {
+                // Small purple diamond (experience crystal).
+                Path2D d = new Path2D.Double();
+                double r = ICON_RADIUS * 0.9;
+                d.moveTo(0, -r);
+                d.lineTo(r * 0.7, 0);
+                d.lineTo(0, r);
+                d.lineTo(-r * 0.7, 0);
+                d.closePath();
+                g.setColor(new Color(XP_COLOR.getRed(), XP_COLOR.getGreen(), XP_COLOR.getBlue(), 80));
+                g.fill(d);
+                g.setColor(XP_COLOR);
+                g.setStroke(new BasicStroke(2f));
+                g.draw(d);
                 break;
             }
             case POWERUP: {

@@ -49,13 +49,13 @@ and correctly affect newly started runs.
 | Instructions explaining the objective | |
 | Instructions explaining the controls | |
 | Ability to start a game | |
-| Achievable win condition | |
-| Victory screen or message | |
-| Achievable lose condition | |
-| Defeat screen or message | |
-| Restart after victory | |
-| Restart after defeat | |
-| Restart resets all run-specific data | |
+| Achievable win condition | Survive 3 minutes (180 s): [`GamePanel.update()`](GamePanel.java:337) fires [`enterVictory()`](GamePanel.java:345) once `runTime >= RunStats.VICTORY_TIME`. Press **L** to skip the timer ahead 30 s (test feature) to reach it fast. |
+| Victory screen or message | [`RunEndMenu.victory()`](RunEndMenu.java:84) overlay ("SECTOR CLEARED") shown by [`enterVictory()`](GamePanel.java:345); offers **ENDLESS**, Main Menu and Quit. |
+| Achievable lose condition | Ship health reaches 0: [`GamePanel.update()`](GamePanel.java:313) calls [`enterGameOver()`](GamePanel.java:365). |
+| Defeat screen or message | Dying before victory shows [`RunEndMenu.defeat()`](RunEndMenu.java:68) ("SHIP DESTROYED"); dying after victory (in endless) shows [`RunEndMenu.completed()`](RunEndMenu.java:76) ("RUN COMPLETED"). |
+| Restart after victory | From the victory screen choose **ENDLESS** to continue ([`continueEndless()`](GamePanel.java:172)); from the post-victory "RUN COMPLETED" screen use **RESTART** ([`handleMenuAction`](GamePanel.java:150) → [`restartRun()`](GamePanel.java:190)). |
+| Restart after defeat | **RESTART** on the defeat screen ([`handleMenuAction`](GamePanel.java:150) → [`restartRun()`](GamePanel.java:190));|
+| Restart resets all run-specific data | [`restartRun()`](GamePanel.java:190) clears entities, resets [`RunStats`](RunStats.java:101) and the timer; only the session `victoryEarned` flag and banked progression persist (for map unlocks). |
 | At least two continuously updated HUD statistics | |
 
 ## The World
@@ -97,7 +97,7 @@ and correctly affect newly started runs.
 | Movement tests | [`PlayerMovementTest.java`](PlayerMovementTest.java) (thrust, turning, drift, speed clamp) and [`WorldTest.java`](WorldTest.java) (wrapping) |
 | Collision tests | [`CombatTest.java`](CombatTest.java): damage/death, wrapped overlap detection, momentum-based bounce and separation |
 | Scoring or progression tests | [`ProgressionTest.java`](ProgressionTest.java): currency accrual, purchases and save/load |
-| Victory and defeat tests | |
+| Victory and defeat tests | [`RunStatsTest.java`](RunStatsTest.java): the 3-minute completion threshold and the `RunEndMenu` victory/defeat/completed overlays + hit-testing (incl. the endless-continuation button) |
 | Game logic testable without opening a window | Logic classes are Swing-free |
 | All Java files in the top-level directory | |
 | Main.java entry point | [`Main.java`](Main.java) |
@@ -143,13 +143,13 @@ and correctly affect newly started runs.
 | Three selectable sectors | |
 | Sequential sector unlocking | |
 | Temporary unlock-all button | |
-| Three-minute victory condition | |
-| Endless mode | |
+| Three-minute victory condition | [`RunStats.VICTORY_TIME`](RunStats.java:30) (180 s) checked in [`GamePanel.update()`](GamePanel.java:337); **L** skips the timer 30 s for fast testing. |
+| Endless mode | **ENDLESS** on the victory screen resumes the same run via [`continueEndless()`](GamePanel.java:172); difficulty keeps scaling past 3 minutes and a later death shows the "RUN COMPLETED" screen. |
 | Permanent upgrade shop | |
 | Persistent currency | |
 | Persistent purchased upgrades | |
 | Persistent sector unlocks | |
-| Run statistics screen | |
+| Run statistics screen | [`RunEndMenu`](RunEndMenu.java:24) renders survival time, level, coins, kills, asteroids, total damage and a per-weapon damage breakdown, backed by [`RunStats`](RunStats.java:24). |
 
 # Decision Log
 
@@ -192,16 +192,17 @@ and correctly affect newly started runs.
 **Decomposition step:** 8
 
 - Prompt(s): *Ok now referencing the spec, implement Asteroids as an extension of the entity class. Make asteroids spawn randomly and not too densely, make their shape irregular and randomly rendered, and make them drop 1 of three things, or nothing. Either a coin (1, 5, 25, or 100 as the levels scale), health (5, 10, 20, 50), or a powerup (rapid fire and invulnerability, with a framework for more). Asteroid collisions should do damage based on velocity, similar to the scout.* Then *change it and the spec to have both asteroids and players damaged on collision*, and *the powerups stutter and throw errors.*
-- Result: Accepted - *Zoo built the asteroid entity with irregular random shapes, drift physics and velocity-based damage, plus a tiered coin/health/powerup drop system on an extensible framework. It implemented most things well, though the game froze when picking up a powerup. The powerup error took two rounds: first Zoo made a modelLock for the render/update race, then it fixed the real problem, an invalid `%0.1f` HUD format string that threw every frame a powerup was active.*
+- Result: Accepted - *Zoo built the asteroid entity with irregular random shapes, drift physics and velocity-based damage, plus a tiered coin/health/powerup drop system on an extensible framework. It implemented most things well, though the game froze when picking up a powerup. The powerup error took two rounds: first Zoo made a modelLock for the render/update race which was a seperate problem, then it fixed the real problem, an invalid `%0.1f` HUD format string that threw every frame a powerup was active.*
 - Verified by: JUnit, Gameplay - *67 tests pass including 12 new asteroid/powerup cases. I confirmed coins, health and asteroids work, reproduced the powerup stutter, and verified powerups now apply and expire cleanly.*
 - Went wrong: Capability Limit - *Zoo introduced an invalid `%0.1f` format string, and the update/render threading race; all only surfaced once a powerup was picked up.*
 
-### Entry 6 — TBD
+### Entry 6 — Experience, Level-Ups and the Upgrade Framework
+**Decomposition step:** 10 (and 14)
 
-- **Prompt(s):**
-- **Result:**
-- **Verified by:**
-- **Went wrong:**
+- **Prompt(s):** *Referencing SPEC.md, make enemies drop experience that fills a bar at the top of the UI; on level-up present up to three choices (new weapon / weapon upgrade / stat upgrade). We only have one weapon, so show fewer options when upgrades run short, and if there are no weapon upgrades at all award 25 coins and heal 25 HP. Weapons get numeric bonuses for most upgrades but qualitative ones at ranks 3/5/8 (max rank 8). Stats must be randomized and escalate over the run; weapon upgrades must be static and consistent. Build a framework that fits more weapons and any number of stats.*
+- **Result:** Accepted — *Zoo built an enum-driven framework: `StatType` (one line per stat, with a time-escalating roll band) and `WeaponType` (a fixed per-rank stat table plus the 3/5/8 milestones). `LevelSystem` tracks the XP curve and queues one pending level-up per level gained; `UpgradeGenerator` is a pure, seedable function producing ≤3 cards (weapon options first, topped up with distinct randomized stats, or a single consolation card when the weapon pool is exhausted). The weapon model was refactored onto a shared `Weapon` base with a `WeaponLoadout` (cap 6), and `PulseCannon` now fans volleys and unlocks piercing bolts at rank 5. The `GamePanel` freezes into a `LEVEL_UP` phase presenting the `LevelUpMenu` overlay; the HUD gained a full-width top XP bar. Existing test contracts (the 8-arg `Projectile` constructor, rank-1 `PulseCannon` behaviour, `Scout` constructor) were preserved.*
+- **Verified by:** JUnit, Gameplay — *110 tests pass (77 pre-existing + 33 new). New coverage: `LevelSystemTest` (curve, multi-level queueing), `UpgradeGeneratorTest` (card bounds, weapon/stat split, consolation, stat-band compliance), `WeaponRankTest` (rank cap at 8, milestone 3/5/8 semantics, table-clamped accessors), `PlayerStatTest` (per-stat dispatch, additive MAX_HEALTH, run-bonus reset that keeps permanent shop HP, enemy XP scaling) and `FrameworkTest` (stat escalation, XP pickup payload, per-bolt piercing hit bookkeeping).*
+- **Went wrong:** Nothing
 
 ### Entry 7 — TBD (Optional)
 

@@ -20,6 +20,9 @@ public abstract class Enemy extends Entity {
     /** Damage dealt to the player on contact/ram, per hit (already scaled). */
     protected int contactDamage;
 
+    /** Starting (scaled) hit points, retained so XP and the HUD can read max health. */
+    protected final int maxHealthValue;
+
     /**
      * Perceived target position and velocity (typically the player). The
      * GamePanel updates these each tick so pursuit/aiming respects world
@@ -44,6 +47,7 @@ public abstract class Enemy extends Entity {
         this.scale = scale;
         this.maxSpeed = maxSpeed * scale;
         this.contactDamage = Math.max(1, (int) Math.round(contactDamage * scale));
+        this.maxHealthValue = getHealth();
         // Mass grows with the (already-scaled) radius so larger/tougher enemies
         // are heavier and deflect less on impact.
         setMass((radius / 11.0) * (radius / 11.0));
@@ -125,4 +129,18 @@ public abstract class Enemy extends Entity {
     public double getScale() { return scale; }
     public int getContactDamage() { return contactDamage; }
     public double getMaxSpeed() { return maxSpeed; }
+
+    /** Starting (scaled) maximum hit points. */
+    public int getMaxHealthValue() { return maxHealthValue; }
+
+    /**
+     * Experience granted when this enemy is destroyed (SPEC §9 "Experience crystals" /
+     * §10 "XP source: Destroyed enemies"). Derived from the enemy's (difficulty-scaled)
+     * max health so tougher enemies and later-phase, scaled spawns drop proportionally
+     * more XP — one lever that needs no per-subclass tuning. Subclasses may override
+     * for bespoke values.
+     */
+    public int getXpDrop() {
+        return Math.max(1, (int) Math.round(maxHealthValue / 5.0));
+    }
 }

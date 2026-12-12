@@ -21,6 +21,13 @@ public class Player extends Entity {
     /** Current maximum hit points (base {@link #MAX_HEALTH}, raised by permanent upgrades). */
     private int maxHealth = MAX_HEALTH;
 
+    /**
+     * Maximum HP before any run-stat MAX_HEALTH bonuses (base + permanent shop upgrades).
+     * {@link #reset()} restores {@code maxHealth} to this so run bonuses never persist,
+     * while permanent upgrades (applied via {@link #setMaxHealth}) are retained.
+     */
+    private int permanentMax = MAX_HEALTH;
+
     // --- Physics tuning ---
     private static final double THRUST = 280.0;        // acceleration px/s^2
     private static final double TURN_SPEED = 3.6;      // radians/s
@@ -43,6 +50,17 @@ public class Player extends Entity {
 
     /** Remaining seconds for each active temporary power-up (SPEC §9). */
     private final Map<PowerUpType, Double> powerTimers = new EnumMap<>(PowerUpType.class);
+
+    // --- Run-stat bonuses (SPEC §10 "Stat stacking"), accumulated by level-up choices ---
+    // These reset every run (via reset()); permanent shop upgrades use setMaxHealth.
+    private int maxHealthBonus = 0;   // extra max HP from MAX_HEALTH stat picks
+    private double moveSpeedBonus = 0;   // extra top speed (px/s) from MOVE_SPEED picks
+    private double magnetBonus = 0;      // extra pickup magnet radius (px) from MAGNET picks
+    private double globalDamageBonus = 0; // percent (+) weapon-damage bonus from GLOBAL_DAMAGE picks
+    private double fireRateBonus = 0;     // percent (+) faster firing from FIRE_RATE picks
+
+    /** Base top speed before run bonuses; {@link #MAX_SPEED} stays the raw constant. */
+    private static final double BASE_MAX_SPEED = MAX_SPEED;
 
     public Player(double x, double y) {
         super(x, y, SHIP_WIDTH / 2.0, MAX_HEALTH);
@@ -97,11 +115,12 @@ public class Player extends Entity {
         vx *= damping;
         vy *= damping;
 
-        // Clamp speed
+        // Clamp speed (base top speed plus any MOVE_SPEED run-stat bonus)
+        double cap = getEffectiveMaxSpeed();
         double speed = Math.hypot(vx, vy);
-        if (speed > MAX_SPEED) {
-            vx = vx / speed * MAX_SPEED;
-            vy = vy / speed * MAX_SPEED;
+        if (speed > cap) {
+            vx = vx / speed * cap;
+            vy = vy / speed * cap;
         }
 
         // Integrate position with world wrapping
@@ -241,8 +260,59 @@ public class Player extends Entity {
                 mult *= e.getKey().fireRateMultiplier;
             }
         }
+        // A FIRE_RATE run-stat bonus makes every weapon fire faster (cooldown scales
+        // by 1/(1+bonus)), compounding with any rapid-fire power-up above.
+        if (fireRateBonus > 0) {
+            mult *= 1.0 / (1.0 + fireRateBonus / 100.0);
+        }
         return mult;
     }
+
+    // --- Run-stat bonuses (SPEC §10) ---------------------------------------------
+    //
+    // The GamePanel routes a level-up STAT choice through applyStat(StatType, double).
+    // Each stat is additive so stacking is well-defined; getters expose the aggregates
+    // that the rest of the game consumes.
+
+    /**
+     * Applies a run-stat bonus of {@code type} worth {@code value} (already escalated
+     * by the {@link UpgradeGenerator}). MAX_HEALTH also heals the ship by the same
+     * amount so the increase is felt immediately, mirroring setMaxHealth.
+     */
+    public void applyStat(StatType type, double value) {
+        if (type == null || !Double.isFinite(value) || value <= 0) return;
+        switch (type) {
+            case MAX_HEALTH -> addMaxHealthBonus((int) Math.round(value));
+            case MOVE_SPEED -> moveSpeedBonus += value;
+            case MAGNET -> magnetBonus += value;
+            case GLOBAL_DAMAGE -> globalDamageBonus += value;
+            case FIRE_RATE -> fireRateBonus += value;
+        }
+    }
+
+    /** Adds flat extra max HP from a MAX_HEALTH stat pick and heals the ship by that much. */
+    public void addMaxHealthBonus(int amount) {
+        if (amount <= 0) return;
+        this.maxHealthBonus += amount;
+        // Additive on the CURRENT max so any permanent health upgrade (setMaxHealth)
+        // already applied this run is preserved rather than clobbered.
+        this.maxHealth += amount;
+        this.health = Math.min(this.maxHealth, this.health + amount);
+    }
+
+    /** Base top speed plus the MOVE_SPEED bonus. */
+    public double getEffectiveMaxSpeed() { return BASE_MAX_SPEED + moveSpeedBonus; }
+
+    /** Global weapon-damage multiplier from the GLOBAL_DAMAGE stat (1.0 = no bonus). */
+    public double getGlobalDamageMultiplier() { return 1.0 + globalDamageBonus / 100.0; }
+
+    /** Extra pickup magnet radius from the MAGNET stat. */
+    public double getMagnetBonus() { return magnetBonus; }
+
+    public double getMoveSpeedBonus() { return moveSpeedBonus; }
+    public double getGlobalDamageBonus() { return globalDamageBonus; }
+    public double getFireRateBonus() { return fireRateBonus; }
+    public int getMaxHealthBonus() { return maxHealthBonus; }
 
     /**
      * Restores hit points from a health pickup (SPEC §9 / §14), clamped to the
@@ -279,6 +349,10 @@ public class Player extends Entity {
         int capped = Math.max(1, newMax);
         int delta = capped - this.maxHealth;
         this.maxHealth = capped;
+        // Record the permanent ceiling so run-stat MAX_HEALTH bonuses can be stripped
+        // on reset() without losing the shop upgrade (called before run bonuses, at
+        // run start).
+        this.permanentMax = capped;
         if (delta > 0) {
             this.health = Math.min(this.maxHealth, this.health + delta);
         } else {
@@ -288,8 +362,8 @@ public class Player extends Entity {
 
     /**
      * Resets the player to defaults (for restarting a run). Health refills to the
-     * current {@link #maxHealth} so permanent health upgrades carry into the new
-     * run, while velocity/heading/invulnerability are cleared.
+     * permanent maximum (base + permanent shop upgrades), NOT including run-stat
+     * bonuses, which are cleared here since run upgrades do not persist (SPEC §10).
      */
     public void reset(double x, double y) {
         this.x = x;
@@ -297,6 +371,13 @@ public class Player extends Entity {
         this.vx = 0;
         this.vy = 0;
         this.angle = 0;
+        // Strip run-stat bonuses; restore max to the permanent ceiling.
+        this.maxHealthBonus = 0;
+        this.moveSpeedBonus = 0;
+        this.magnetBonus = 0;
+        this.globalDamageBonus = 0;
+        this.fireRateBonus = 0;
+        this.maxHealth = permanentMax;
         this.health = maxHealth;
         this.alive = true;
         this.thrusting = false;
