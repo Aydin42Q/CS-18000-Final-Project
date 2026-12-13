@@ -31,29 +31,51 @@ class BeamAndDronesTest {
     }
 
     @Test
-    void beamMilestonesCoverAdditionalDirections() {
+    void beamFollowsShipHeadingInsteadOfLockingOntoNearbyTargets() {
         PhotonBeam weapon = new PhotonBeam();
         Player ship = new Player(1500, 1500);
-        Scout diagonal = new Scout(1538, 1245, 1);
+        Scout offset = new Scout(1540, 1245, 1);
+        Scout ahead = new Scout(1500, 1245, 1);
+
+        Projectile beam = weapon.update(0, true, ship, List.of(offset)).getFirst();
+        assertEquals(0.0, weapon.getTargetingHalfCone());
+        assertFalse(weapon.isLockedOn());
+        assertTrue(beam.collides(ahead));
+        assertFalse(beam.collides(offset));
+
+        ship.angle = Math.atan2(offset.getX() - ship.getX(), ship.getY() - offset.getY());
+        weapon.update(0.21, true, ship, List.of(ahead));
+        assertFalse(beam.collides(ahead));
+        assertTrue(beam.collides(offset));
+    }
+
+    @Test
+    void beamMilestonesStrengthenTheForwardBeam() {
+        PhotonBeam weapon = new PhotonBeam();
+        Player ship = new Player(1500, 1500);
+        Scout nearLane = new Scout(1518, 1245, 1);
         Scout rear = new Scout(1500, 1740, 1);
         Scout side = new Scout(1720, 1500, 1);
 
         Projectile beam = weapon.update(0, true, ship, List.of()).getFirst();
-        assertFalse(beam.collides(diagonal));
+        assertFalse(beam.collides(nearLane));
 
         upgradeTo(weapon, 3);
         weapon.update(0.21, true, ship, List.of());
-        assertTrue(beam.collides(diagonal));
-        assertFalse(beam.collides(rear));
+        assertTrue(beam.collides(nearLane));
 
-        upgradeTo(weapon, 5);
-        weapon.update(0.21, true, ship, List.of());
-        assertTrue(beam.collides(rear));
-        assertFalse(beam.collides(side));
-
-        upgradeTo(weapon, 8);
-        weapon.update(0.21, true, ship, List.of());
-        assertTrue(beam.collides(side));
+        for (int rank : new int[]{5, 8}) {
+            upgradeTo(weapon, rank);
+            weapon.reset();
+            beam = weapon.update(0, true, ship, List.of(side, rear)).getFirst();
+            int initialDamage = beam.getDamage();
+            weapon.update(0.75, true, ship, List.of(side, rear));
+            assertTrue(beam.isAlive(), "Rank 5 should extend the burst");
+            assertTrue(beam.getDamage() > initialDamage, "Damage should build during the burst");
+            assertTrue(beam.collides(nearLane));
+            assertFalse(beam.collides(rear));
+            assertFalse(beam.collides(side));
+        }
     }
 
     @Test
@@ -94,7 +116,7 @@ class BeamAndDronesTest {
         weapon.setFireRateMultiplier(0.5);
         Projectile first = weapon.update(0, true, ship, List.of()).getFirst();
 
-        assertTrue(weapon.update(0.71, true, ship, List.of()).isEmpty());
+        assertTrue(weapon.update(1.06, true, ship, List.of()).isEmpty());
         assertFalse(first.isAlive());
         assertTrue(weapon.update(0.19, true, ship, List.of()).isEmpty());
         assertEquals(1, weapon.update(0.09, true, ship, List.of()).size());

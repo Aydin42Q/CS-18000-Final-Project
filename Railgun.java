@@ -5,13 +5,14 @@ import java.awt.geom.Line2D;
 import java.util.ArrayList;
 import java.util.List;
 
-/** High-speed bolts that pierce enemies and gain wider coverage at higher ranks. */
+/** Long-range precision weapon that rewards lining up targets for a heavy piercing shot. */
 public class Railgun extends Weapon {
-    private static final double BOLT_SPEED = 1250.0;
-    private static final double BOLT_LIFETIME = 0.85;
+    private static final double BOLT_SPEED = 1370.0;
+    private static final double BOLT_LIFETIME = 0.92;
+    private static final double RAIL_SPACING = 16.0;
 
     public Railgun() {
-        super(WeaponType.RAILGUN, 1.20, 790.0, 28.0);
+        super(WeaponType.RAILGUN, 1.75, 895.0, 12.0);
     }
 
     @Override
@@ -20,14 +21,14 @@ public class Railgun extends Weapon {
         acquireTarget(shooter, targets);
         if (!canFire(dt, firing)) return List.of();
 
-        double[] center = getLockedDirection(shooter);
+        double[] direction = aimRail(shooter);
         int count = getProjectilesPerShot();
         int damage = getDamage();
         int radius = rank >= 8 ? 11 : 4;
         List<Projectile> volley = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            volley.add(new RailBolt(shooter, getVolleyDirection(center, i),
-                    damage, rank >= 3, radius));
+            double offset = (i - (count - 1) * 0.5) * RAIL_SPACING;
+            volley.add(new RailBolt(shooter, direction, offset, damage, rank >= 3, radius));
         }
         return volley;
     }
@@ -35,7 +36,37 @@ public class Railgun extends Weapon {
     @Override
     public boolean isPiercing() { return true; }
 
+    private double[] aimRail(Entity shooter) {
+        Entity target = getLockedTarget();
+        if (target == null) return getLockedDirection(shooter);
+
+        double dx = World.wrappedDx(shooter.getNoseX(), target.getX());
+        double dy = World.wrappedDy(shooter.getNoseY(), target.getY());
+        double relativeVx = target.getVx() - shooter.getVx();
+        double relativeVy = target.getVy() - shooter.getVy();
+        double distanceSquared = dx * dx + dy * dy;
+        double speedDifference = relativeVx * relativeVx + relativeVy * relativeVy
+                - BOLT_SPEED * BOLT_SPEED;
+        double closingTerm = dx * relativeVx + dy * relativeVy;
+        // Solve for when the rail can reach a moving target after inheriting ship velocity.
+        double discriminant = closingTerm * closingTerm - speedDifference * distanceSquared;
+        if (discriminant < 0) return getLockedDirection(shooter);
+        double divisor = Math.sqrt(discriminant) - closingTerm;
+        if (divisor <= 0) return getLockedDirection(shooter);
+
+        double time = Math.min(BOLT_LIFETIME, distanceSquared / divisor);
+        double offsetX = dx + relativeVx * time;
+        double offsetY = dy + relativeVy * time;
+        double distance = Math.hypot(offsetX, offsetY);
+        if (distance <= 1e-6) return getLockedDirection(shooter);
+        return new double[]{offsetX / distance, offsetY / distance};
+    }
+
     private static final class RailBolt extends Projectile {
+        private static final double TRAIL_LENGTH = 48.0;
+        private static final BasicStroke TRAIL_CORE = new BasicStroke(2f, BasicStroke.CAP_ROUND,
+                BasicStroke.JOIN_ROUND);
+
         private final boolean throughAsteroids;
         private double sweepMidX;
         private double sweepMidY;
@@ -43,8 +74,10 @@ public class Railgun extends Weapon {
         private double sweepDy;
         private double asteroidImpactFraction = Double.POSITIVE_INFINITY;
 
-        RailBolt(Entity shooter, double[] direction, int damage, boolean throughAsteroids, int radius) {
-            super(shooter.getNoseX(), shooter.getNoseY(), direction[0], direction[1],
+        RailBolt(Entity shooter, double[] direction, double offset,
+                 int damage, boolean throughAsteroids, int radius) {
+            super(shooter.getNoseX() - direction[1] * offset,
+                    shooter.getNoseY() + direction[0] * offset, direction[0], direction[1],
                     shooter.getVx(), shooter.getVy(), BOLT_LIFETIME, damage,
                     WeaponType.RAILGUN.displayName, true, BOLT_SPEED, radius, WeaponType.RAILGUN.color);
             this.throughAsteroids = throughAsteroids;
@@ -89,30 +122,12 @@ public class Railgun extends Weapon {
 
         /** First overlap along this frame's swept path, measured from the start. */
         private double entryFraction(Entity other) {
-            double dx = World.wrappedDx(sweepMidX, other.getX());
-            double dy = World.wrappedDy(sweepMidY, other.getY());
-            double reach = radius + other.getRadius();
-            double lengthSquared = sweepDx * sweepDx + sweepDy * sweepDy;
-            if (lengthSquared == 0) {
-                return dx * dx + dy * dy < reach * reach ? 0 : Double.POSITIVE_INFINITY;
-            }
-
-            double closest = (dx * sweepDx + dy * sweepDy) / lengthSquared;
-            double cross = dx * sweepDy - dy * sweepDx;
-            double halfChordSquared = reach * reach - cross * cross / lengthSquared;
-            if (halfChordSquared <= 0) return Double.POSITIVE_INFINITY;
-
-            // Relative to the sweep midpoint, the frame covers fractions -0.5 to 0.5.
-            double halfChord = Math.sqrt(halfChordSquared / lengthSquared);
-            double entry = closest - halfChord;
-            double exit = closest + halfChord;
-            if (entry >= 0.5 || exit <= -0.5) return Double.POSITIVE_INFINITY;
-            return Math.max(0, entry + 0.5);
+            return sweepEntryFraction(other, sweepMidX, sweepMidY, sweepDx, sweepDy);
         }
 
         @Override
         public void draw(Graphics2D g2, int viewWidth, int viewHeight, int cameraX, int cameraY) {
-            double trailLength = 18 + radius;
+            double trailLength = TRAIL_LENGTH + radius;
             double speed = Math.hypot(vx, vy);
             double trailX = trailLength * vx / speed;
             double trailY = trailLength * vy / speed;
@@ -131,7 +146,7 @@ public class Railgun extends Weapon {
                                 BasicStroke.JOIN_ROUND));
                         graphics.setColor(getColor());
                         graphics.draw(trail);
-                        graphics.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                        graphics.setStroke(TRAIL_CORE);
                         graphics.setColor(Color.WHITE);
                         graphics.draw(trail);
                     }

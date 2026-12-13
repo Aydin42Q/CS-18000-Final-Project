@@ -35,8 +35,7 @@ and correctly affect newly started runs.
 | 11 | Sectors, phases and victory | JUnit + run |
 | 12 | Permanent purchase logic | JUnit |
 | 13 | Persistent saving and loading | JUnit + file inspection |
-| 14 | Upgrade menu and stat application | JUnit + eyes |
-| 15 | Visual polish and balancing | Eyes + playtesting |
+| 14 | Visual polish and balancing | Eyes + playtesting |
 
 
 # Grader Tour
@@ -197,7 +196,7 @@ and correctly affect newly started runs.
 - Went wrong: Capability Limit - *Zoo introduced an invalid `%0.1f` format string, and the update/render threading race; all only surfaced once a powerup was picked up.*
 
 ### Entry 6 — Experience, Level-Ups and the Upgrade Framework
-**Decomposition step:** 10 (and 14)
+**Decomposition step:** 10
 
 - **Prompt(s):** *Referencing SPEC.md, make enemies drop experience that fills a bar at the top of the UI; on level-up present up to three choices (new weapon / weapon upgrade / stat upgrade). We only have one weapon, so show fewer options when upgrades run short, and if there are no weapon upgrades at all award 25 coins and heal 25 HP. Weapons get numeric bonuses for most upgrades but qualitative ones at ranks 3/5/8 (max rank 8). Stats must be randomized and escalate over the run; weapon upgrades must be static and consistent. Build a framework that fits more weapons and any number of stats.*
 - **Result:** Accepted — *Zoo built an enum-driven framework: `StatType` (one line per stat, with a time-escalating roll band) and `WeaponType` (a fixed per-rank stat table plus the 3/5/8 milestones). `LevelSystem` tracks the XP curve and queues one pending level-up per level gained; `UpgradeGenerator` is a pure, seedable function producing ≤3 cards (weapon options first, topped up with distinct randomized stats, or a single consolation card when the weapon pool is exhausted). The weapon model was refactored onto a shared `Weapon` base with a `WeaponLoadout` (cap 6), and `PulseCannon` now fans volleys and unlocks piercing bolts at rank 5. The `GamePanel` freezes into a `LEVEL_UP` phase presenting the `LevelUpMenu` overlay; the HUD gained a full-width top XP bar. Existing test contracts (the 8-arg `Projectile` constructor, rank-1 `PulseCannon` behaviour, `Scout` constructor) were preserved.*

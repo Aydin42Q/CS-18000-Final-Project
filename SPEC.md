@@ -65,7 +65,10 @@ Mine Layer	Drops hazards behind player
 Scout	Pursues the player
 Gunship	Fires from a distance
 Interceptor	Performs high-speed charges
-Dreadnought	Slow, durable attacker
+Dreadnought	Slow, durable attacker that shoots railgun shots
+Kamikaze  Explodes near player
+Annihilator  Shoots telegraphed beams
+
 
 ## 9. Asteroids and Pickups
 Asteroid movement	Physics-based drifting

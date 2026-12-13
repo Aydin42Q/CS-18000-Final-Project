@@ -26,6 +26,29 @@ class ScoutTest {
     }
 
     @Test
+    @DisplayName("All enemy types gain health across phases without matching gains in speed or size")
+    void runScalingSeparatesHealthFromMovementAndSize() {
+        EnemyDifficulty early = EnemyDifficulty.atTime(0);
+        EnemyDifficulty phaseTwo = EnemyDifficulty.atTime(60);
+        EnemyDifficulty phaseThree = EnemyDifficulty.atTime(120);
+        EnemyDifficulty endless = EnemyDifficulty.atTime(300);
+        for (EnemyType type : EnemyType.values()) {
+            Enemy starting = type.create(1500, 1500, early);
+            Enemy midRun = type.create(1500, 1500, phaseTwo);
+            Enemy lateRun = type.create(1500, 1500, phaseThree);
+            Enemy extended = type.create(1500, 1500, endless);
+            assertTrue(midRun.getHealth() > starting.getHealth() * 1.3, type.name());
+            assertEquals(2 * starting.getHealth(), lateRun.getHealth(), type.name());
+            assertTrue(extended.getHealth() > lateRun.getHealth(), type.name());
+            assertTrue(extended.getMaxSpeed() < starting.getMaxSpeed() * 1.6, type.name());
+            assertTrue(extended.getRadius() < starting.getRadius() * 1.35, type.name());
+        }
+        assertTrue(EnemyDifficulty.atTime(540).health() > endless.health());
+        assertTrue(new Kamikaze(1500, 1500, endless).getBlastDamage()
+                > new Kamikaze(1500, 1500, phaseThree).getBlastDamage());
+    }
+
+    @Test
     @DisplayName("A fractional scale can never drop health below 1")
     void healthNeverBelowOne() {
         Scout s = new Scout(1500, 1500, 0.01);
@@ -61,6 +84,32 @@ class ScoutTest {
         double d1 = World.wrappedDistance(s.getX(), s.getY(), tx, ty);
         assertTrue(d1 < d0 - 50.0,
                 "scout should pursue across the seam the short way: " + d0 + " -> " + d1);
+    }
+
+    @Test
+    @DisplayName("Scout stops during its wind-up before thrusting into a lunge")
+    void brakesToAStopBeforeLunging() {
+        Scout scout = new Scout(1000, 1000);
+        scout.vx = 220;
+        int stillFrames = 0;
+        for (int i = 0; i < 180; i++) {
+            scout.setTarget(World.wrapX(scout.getX() + 120), scout.getY(), 0, 0);
+            scout.update(DT);
+            double speed = Math.hypot(scout.getVx(), scout.getVy());
+            if (speed < 1e-6) {
+                stillFrames++;
+            } else if (stillFrames >= 8) {
+                for (int j = 0; j < 20; j++) {
+                    scout.setTarget(World.wrapX(scout.getX() + 120), scout.getY(), 0, 0);
+                    scout.update(DT);
+                }
+                assertTrue(scout.getVx() > 180, "Scout should surge toward the target after the pause");
+                return;
+            } else {
+                stillFrames = 0;
+            }
+        }
+        fail("Scout should stay stopped for several frames before lunging");
     }
 
     @Test

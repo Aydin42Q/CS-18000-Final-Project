@@ -9,8 +9,8 @@ import javax.swing.*;
 
 /**
  * The main game canvas: runs the fixed-timestep-ish game loop, updates the
- * player, weapons and projectiles, and renders the neon-vector world with the
- * camera centered on the player. No enemies or asteroids in this base build.
+ * player, enemies and weapons, and renders the neon-vector world with the
+ * camera centered on the player.
  */
 public class GamePanel extends JPanel implements Runnable {
 
@@ -28,6 +28,7 @@ public class GamePanel extends JPanel implements Runnable {
     /** All equipped weapons, driven on independent cooldowns (SPEC §7). */
     private final WeaponLoadout loadout = new WeaponLoadout();
     private final List<Projectile> projectiles = new ArrayList<>();
+    private final List<Projectile> enemyProjectiles = new ArrayList<>();
     private final List<BlastFlash> blastFlashes = new ArrayList<>();
     private final List<Enemy> enemies = new ArrayList<>();
     private final List<Asteroid> asteroids = new ArrayList<>();
@@ -207,6 +208,7 @@ public class GamePanel extends JPanel implements Runnable {
      */
     private void continueEndless() {
         synchronized (modelLock) {
+            input.clearNumberKeys();
             endlessMode = true;
             currentMenu = null;
             menuHover = -1;
@@ -228,7 +230,12 @@ public class GamePanel extends JPanel implements Runnable {
             runStats.reset();
             runTime = 0.0;
             asteroidSpawnTimer = ASTEROID_SPAWN_INTERVAL;
+            enemySpawnTimer = INITIAL_ENEMY_DELAY;
+            enemySpawnIndex = 0;
+            spawnPhase = 0;
+            input.clearNumberKeys();
             projectiles.clear();
+            enemyProjectiles.clear();
             blastFlashes.clear();
             enemies.clear();
             pickups.clear();
@@ -286,15 +293,13 @@ public class GamePanel extends JPanel implements Runnable {
         // When a run-end overlay is showing (victory screen or game-over) the
         // simulation is frozen: it is driven entirely from the render path, so skip
         // all world updates until the mouse dismisses it (SPEC §3 / §11).
-        if (phase != Phase.PLAYING) return;
+        if (phase != Phase.PLAYING) {
+            input.clearNumberKeys();
+            return;
+        }
 
         runTime += dt;
         player.update(dt, input.isUp(), input.isDown(), input.isLeft(), input.isRight());
-
-        // TESTING FEATURE: press P to spawn a Scout within the world.
-        if (input.consumeSpawnScout()) {
-            spawnScout();
-        }
 
         // TESTING FEATURE: press L to jump the run timer ahead by 30 seconds, e.g. to
         // reach the 3-minute victory threshold quickly. Because it only moves runTime,
@@ -303,17 +308,26 @@ public class GamePanel extends JPanel implements Runnable {
             runTime += TIME_SKIP_SECONDS;
         }
 
+        // TESTING FEATURE: number keys spawn one enemy at the current difficulty.
+        for (EnemyType type; (type = input.consumeEnemySpawn()) != null;) {
+            spawnTestEnemy(type);
+        }
+
         // TESTING FEATURE: press K to instantly grant a level-up's worth of XP, so the
         // grader can reach the level-up menu without killing enemies.
         if (input.consumeLevelTest()) {
             levelSystem.addXp(levelSystem.getXpToNext());
         }
 
+        maybeSpawnEnemy(dt);
         // Keep a sparse population of asteroids adrift in the world.
         maybeSpawnAsteroid(dt);
 
         // Fire every equipped weapon on its own cooldown, applying the rapid-fire
         // power-up cadence and the global-damage run stat to all of them (SPEC §7).
+        if (loadout.get(WeaponType.POINT_DEFENSE) instanceof PointDefense defense) {
+            defense.trackHostileProjectiles(enemyProjectiles);
+        }
         List<Projectile> spawned = loadout.updateAll(dt, input.isAutoFire(), player, enemies,
                 player.getFireRateMultiplier(), player.getGlobalDamageMultiplier());
         projectiles.addAll(spawned);
@@ -323,6 +337,7 @@ public class GamePanel extends JPanel implements Runnable {
         for (Enemy e : enemies) {
             e.setTarget(player.getX(), player.getY(), player.getVx(), player.getVy());
             e.update(dt);
+            e.addProjectiles(enemyProjectiles);
         }
 
         // Update asteroids (straight-line physics drift + cosmetic spin).
@@ -341,11 +356,13 @@ public class GamePanel extends JPanel implements Runnable {
         // Resolve weapon hits before physical collisions and remove destroyed entities afterward.
         handleProjectileCollisions(enemies, asteroids);
         handleProjectileCollisions(asteroids, List.of());
+        updateEnemyProjectiles(dt);
         handleEnemyEnemyCollisions();
         handleAsteroidAsteroidCollisions();
+        handleEnemyAsteroidCollisions();
+        resolveEnemyAttacks();
         handlePlayerEnemyCollisions();
         handlePlayerAsteroidCollisions();
-        handleEnemyAsteroidCollisions();
 
         // Update pickups (drift/expire + magnetic pull) and collect touching ones.
         updateAndCollectPickups(dt);
@@ -355,11 +372,12 @@ public class GamePanel extends JPanel implements Runnable {
         // Destroyed enemies", including environmental kills from asteroid impacts above).
         for (int i = enemies.size() - 1; i >= 0; i--) {
             Enemy dead = enemies.get(i);
-            if (!dead.isAlive()) {
+            if (dead.isAlive()) continue;
+            if (dead.getHealth() == 0) {
                 runStats.recordEnemyKill();
                 pickups.add(Pickup.xp(dead.getX(), dead.getY(), dead.getXpDrop()));
-                enemies.remove(i);
             }
+            enemies.remove(i);
         }
 
         // Remove destroyed asteroids, rolling a loot drop for each as it dies.
@@ -407,6 +425,8 @@ public class GamePanel extends JPanel implements Runnable {
 
     /** Enters the frozen LEVEL_UP phase, generating the first offer set for this level. */
     private void enterLevelUp() {
+        input.clearNumberKeys();
+        input.consumeReroll();
         runStats.setLevel(levelSystem.getLevel());
         List<UpgradeOption> offers = upgradeGenerator.generate(loadout, runTime);
         levelUpMenu = new LevelUpMenu(offers, levelSystem.getLevel(), true);
@@ -444,6 +464,7 @@ public class GamePanel extends JPanel implements Runnable {
         }
         List<UpgradeOption> offers = levelUpMenu.getOptions();
         if (action < 0 || action >= offers.size()) return;
+        input.clearNumberKeys();
         applyChoice(offers.get(action));
         levelSystem.consumePendingLevelUp();
         levelUpMenu = null;
@@ -503,6 +524,32 @@ public class GamePanel extends JPanel implements Runnable {
 
     /** Margin (px) beyond the camera diagonal used when placing spawns off-screen. */
     private static final int SPAWN_MARGIN = 80;
+    private static final double SECONDS_PER_PHASE = RunStats.VICTORY_TIME / 3.0;
+    private static final double INITIAL_ENEMY_DELAY = 0.8;
+    private static final double ACTIVE_ENEMY_RANGE = 1350.0;
+    private static final Color KAMIKAZE_BLAST_COLOR = new Color(255, 153, 45);
+
+    private static final EnemyType[][] ENEMY_ROSTERS = {
+            { EnemyType.SCOUT, EnemyType.GUNSHIP, EnemyType.SCOUT },
+            { EnemyType.INTERCEPTOR, EnemyType.KAMIKAZE, EnemyType.SCOUT, EnemyType.DREADNOUGHT,
+                    EnemyType.GUNSHIP, EnemyType.SCOUT, EnemyType.INTERCEPTOR },
+            { EnemyType.ANNIHILATOR, EnemyType.SCOUT, EnemyType.INTERCEPTOR, EnemyType.GUNSHIP,
+                    EnemyType.KAMIKAZE, EnemyType.SCOUT, EnemyType.DREADNOUGHT, EnemyType.INTERCEPTOR },
+            { EnemyType.SCOUT, EnemyType.ANNIHILATOR, EnemyType.KAMIKAZE, EnemyType.INTERCEPTOR,
+                    EnemyType.GUNSHIP, EnemyType.DREADNOUGHT, EnemyType.SCOUT, EnemyType.INTERCEPTOR }
+    };
+    private static final String[] PHASE_LABELS = { "PHASE I", "PHASE II", "PHASE III", "ENDLESS" };
+    private static final int[] SCOUT_PACK_SIZES = { 2, 3, 4, 5 };
+    private static final int[] ENEMY_LIMITS = { 22, 34, 47, 60 };
+    private static final String[] SPAWN_HINTS = {
+            "Test spawns   " + EnemyType.SCOUT.spawnHint() + "   " + EnemyType.GUNSHIP.spawnHint(),
+            EnemyType.INTERCEPTOR.spawnHint() + "   " + EnemyType.DREADNOUGHT.spawnHint(),
+            EnemyType.KAMIKAZE.spawnHint() + "   " + EnemyType.ANNIHILATOR.spawnHint()
+    };
+
+    private double enemySpawnTimer = INITIAL_ENEMY_DELAY;
+    private int spawnPhase;
+    private int enemySpawnIndex;
 
     /** Bounciness for player/enemy impacts (higher = snappier knock-back). */
     private static final double PLAYER_ENEMY_RESTITUTION = 0.8;
@@ -511,14 +558,118 @@ public class GamePanel extends JPanel implements Runnable {
     private static final double ENEMY_ENEMY_RESTITUTION = 0.5;
 
     /**
-     * Spawns a Scout at base difficulty (scale = 1.0) just outside the camera's
-     * view, as required by SPEC §4 (enemies spawn outside the view). The same
-     * off-screen placement is used for the testing spawn.
+     * Spawns one enemy just outside the camera's view for manual testing.
      */
-    private void spawnScout() {
+    private void spawnTestEnemy(EnemyType type) {
         double[] sp = World.spawnJustOffscreen(player.getX(), player.getY(),
                 VIEW_WIDTH, VIEW_HEIGHT, SPAWN_MARGIN);
-        enemies.add(new Scout(sp[0], sp[1], 1.0));
+        enemies.add(type.create(sp[0], sp[1], EnemyDifficulty.atTime(runTime)));
+    }
+
+    private int encounterPhase() {
+        int lastPhase = endlessMode ? ENEMY_ROSTERS.length - 1 : ENEMY_ROSTERS.length - 2;
+        return Math.min(lastPhase, (int) (runTime / SECONDS_PER_PHASE));
+    }
+
+    private void maybeSpawnEnemy(double dt) {
+        int wave = encounterPhase();
+        if (wave != spawnPhase) {
+            spawnPhase = wave;
+            enemySpawnIndex = 0;
+            enemySpawnTimer = Math.min(enemySpawnTimer, 0.55);
+        }
+        enemySpawnTimer -= dt;
+        if (enemySpawnTimer > 0) return;
+
+        double px = player.getX();
+        double py = player.getY();
+        enemies.removeIf(enemy -> enemy.isAlive()
+                && World.wrappedDistance(px, py, enemy.getX(), enemy.getY()) > ACTIVE_ENEMY_RANGE);
+        int available = ENEMY_LIMITS[wave] - enemies.size();
+        if (available <= 0) {
+            enemySpawnTimer = 0.25;
+            return;
+        }
+
+        EnemyType[] roster = ENEMY_ROSTERS[wave];
+        EnemyType type = roster[enemySpawnIndex];
+        enemySpawnIndex = (enemySpawnIndex + 1) % roster.length;
+        double minutes = runTime / 60.0;
+        enemySpawnTimer = Math.max(0.55, 3.8 / (1.0 + 0.50 * minutes + 0.14 * minutes * minutes));
+
+        double[] spawn = World.spawnJustOffscreen(px, py, VIEW_WIDTH, VIEW_HEIGHT, SPAWN_MARGIN);
+        EnemyDifficulty difficulty = EnemyDifficulty.atTime(runTime);
+        if (type == EnemyType.SCOUT) {
+            int packSize = SCOUT_PACK_SIZES[wave];
+            if (runTime >= (wave + 0.5) * SECONDS_PER_PHASE) packSize++;
+            spawnScoutPack(px, py, spawn, Math.min(available, packSize), difficulty);
+        } else {
+            enemies.add(type.create(spawn[0], spawn[1], difficulty));
+        }
+    }
+
+    private void spawnScoutPack(double px, double py, double[] spawn, int count, EnemyDifficulty difficulty) {
+        double dx = World.wrappedDx(px, spawn[0]);
+        double dy = World.wrappedDy(py, spawn[1]);
+        double range = Math.hypot(dx, dy);
+        double center = Math.atan2(dy, dx);
+        for (int i = 0; i < count; i++) {
+            double angle = center + (i - (count - 1) * 0.5) * 0.09;
+            double x = World.wrapX(px + Math.cos(angle) * range);
+            double y = World.wrapY(py + Math.sin(angle) * range);
+            enemies.add(new Scout(x, y, difficulty));
+        }
+    }
+
+    private void updateEnemyProjectiles(double dt) {
+        for (Projectile shot : enemyProjectiles) {
+            if (!shot.isAlive()) continue;
+            double startX = shot.getX();
+            double startY = shot.getY();
+            shot.update(dt);
+            if (!shot.isAlive()) continue;
+
+            double stepX = World.wrappedDx(startX, shot.getX());
+            double stepY = World.wrappedDy(startY, shot.getY());
+            double midX = startX + stepX / 2.0;
+            double midY = startY + stepY / 2.0;
+            Entity firstHit = null;
+            double firstEntry = Double.POSITIVE_INFINITY;
+            for (Asteroid asteroid : asteroids) {
+                if (!asteroid.isAlive()) continue;
+                double entry = shot.sweepEntryFraction(asteroid, midX, midY, stepX, stepY);
+                if (entry < firstEntry) {
+                    firstEntry = entry;
+                    firstHit = asteroid;
+                }
+            }
+            if (player.isAlive() && shot.sweepEntryFraction(player, midX, midY, stepX, stepY) < firstEntry) {
+                firstHit = player;
+            }
+            if (firstHit != null) {
+                firstHit.takeDamage(shot.getDamage());
+                shot.despawn();
+            }
+        }
+        enemyProjectiles.removeIf(shot -> !shot.isAlive());
+    }
+
+    private void resolveEnemyAttacks() {
+        for (Enemy enemy : enemies) {
+            if (!enemy.isAlive()) continue;
+            if (enemy instanceof Kamikaze bomber && bomber.isReadyToDetonate()) {
+                double reach = bomber.getBlastRadius() + player.getRadius();
+                if (World.wrappedDistance(bomber.getX(), bomber.getY(), player.getX(), player.getY()) <= reach) {
+                    player.takeDamage(bomber.getBlastDamage());
+                }
+                blastFlashes.add(new BlastFlash(bomber.getX(), bomber.getY(),
+                        bomber.getBlastRadius(), KAMIKAZE_BLAST_COLOR));
+                bomber.despawn();
+            } else if (enemy instanceof Annihilator annihilator) {
+                int damage = annihilator.consumeBeamHit(player);
+                if (damage > 0) player.takeDamage(damage);
+            }
+        }
     }
 
     private void handleProjectileCollisions(List<? extends Entity> targets, List<Asteroid> blockers) {
@@ -624,6 +775,7 @@ public class GamePanel extends JPanel implements Runnable {
                 player.takeDamage(e.getContactDamage());
                 // Momentum-based separation: deflect both along the line of centres.
                 player.bounceOff(e, PLAYER_ENEMY_RESTITUTION);
+                if (e instanceof Interceptor interceptor) interceptor.finishCharge();
             }
         }
     }
@@ -642,6 +794,8 @@ public class GamePanel extends JPanel implements Runnable {
                 if (!b.isAlive()) continue;
                 if (a.collides(b)) {
                     a.bounceOff(b, ENEMY_ENEMY_RESTITUTION);
+                    if (a instanceof Interceptor interceptor) interceptor.finishCharge();
+                    if (b instanceof Interceptor interceptor) interceptor.finishCharge();
                 }
             }
         }
@@ -669,9 +823,7 @@ public class GamePanel extends JPanel implements Runnable {
     private final java.util.Random fieldRng = new java.util.Random();
 
     /**
-     * Lightweight difficulty curve standing in for the SPEC §11 phases until the
-     * full phase system lands: starts at 1.0 and climbs ~1.0 per minute (cap 3.0),
-     * feeding asteroid size/health and the loot denomination tiers.
+     * Asteroid difficulty multiplier, feeding size, health and loot denomination tiers.
      */
     private double currentDifficultyScale() {
         return Math.min(3.0, 1.0 + runTime / 60.0);
@@ -755,6 +907,8 @@ public class GamePanel extends JPanel implements Runnable {
                     e.takeDamage(a.damageForRelativeSpeed(closing));
                     a.takeDamage(Math.max(1, (int) Math.round(closing / 40.0)));
                     e.bounceOff(a, ASTEROID_RESTITUTION);
+                    if (e instanceof Interceptor interceptor) interceptor.finishCharge();
+                    if (!e.isAlive()) break;
                 }
             }
         }
@@ -867,6 +1021,9 @@ public class GamePanel extends JPanel implements Runnable {
         // Projectiles
         for (Projectile p : projectiles) {
             if (p.isAlive()) p.draw(g2, vw, vh, cameraX, cameraY);
+        }
+        for (Projectile p : enemyProjectiles) {
+            p.draw(g2, vw, vh, cameraX, cameraY);
         }
         for (BlastFlash flash : blastFlashes) flash.draw(g2, vw, vh, cameraX, cameraY);
 
@@ -982,11 +1139,11 @@ public class GamePanel extends JPanel implements Runnable {
         g2.setColor(input.isAutoFire() ? new Color(0, 220, 255) : new Color(120, 120, 120));
         g2.drawString("AUTO-FIRE: " + (input.isAutoFire() ? "ON" : "OFF") + "  [Space]", 16, 72);
 
-        // Run timer + current difficulty scale (lightweight stand-in for phases).
+        // Run timer and encounter phase.
         g2.setColor(new Color(180, 180, 200));
         int secs = (int) runTime;
-        g2.drawString(String.format("TIME %d:%02d   x%.2f", secs / 60, secs % 60,
-                currentDifficultyScale()), 16, 94);
+        g2.drawString(String.format("TIME %d:%02d   %s", secs / 60, secs % 60,
+                PHASE_LABELS[encounterPhase()]), 16, 94);
 
         // Active temporary power-ups: one coloured chip each with time remaining.
         int chipY = 116;
@@ -1003,7 +1160,8 @@ public class GamePanel extends JPanel implements Runnable {
         g2.setColor(new Color(180, 180, 200));
         g2.setFont(new Font("Consolas", Font.PLAIN, 13));
         String[] hints = { "W/S thrust   A/D turn", "SPACE toggle auto-fire",
-                "[P] spawn scout  [L] skip 30s (test)",
+                SPAWN_HINTS[0], SPAWN_HINTS[1], SPAWN_HINTS[2],
+                "[L] skip 30s   [K] level-up (test)",
                 "enemies: " + enemies.size() + "   asteroids: " + asteroids.size() };
         int y = 24;
         for (String h : hints) {

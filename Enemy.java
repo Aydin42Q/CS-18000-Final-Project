@@ -1,18 +1,16 @@
+import java.util.List;
 
 /**
- * Abstract superclass for all hostile entities (Scout, Gunship, Interceptor,
- * Dreadnought). Extends {@link Entity} for shared spatial/combat state and adds
- * the pieces every enemy needs: a difficulty {@code scale} multiplier, a pursuit
+ * Abstract superclass for hostile ships. Extends {@link Entity} for shared spatial/combat state and adds
+ * the pieces every enemy needs: difficulty multipliers, a pursuit
  * steering helper that respects world wrapping, and contact-damage values.
  *
- * <p>Per the SPEC, all enemies scale with the run's phase/difficulty. The
- * {@code scale} factor multiplies the base stats supplied by a concrete
- * subclass, so a {@code scale} of 1.0 is the canonical "first encounter" enemy.
+ * <p>Enemies sample their difficulty at spawn. Uniform multipliers of 1.0
+ * give the base stats supplied by a concrete subclass.
  */
 public abstract class Enemy extends Entity {
 
-    /** Difficulty multiplier applied to base stats (health, speed, size, damage). */
-    protected final double scale;
+    protected final EnemyDifficulty difficulty;
 
     /** Maximum travel speed in px/s (already scaled). */
     protected double maxSpeed;
@@ -33,24 +31,34 @@ public abstract class Enemy extends Entity {
     protected double targetVx;
     protected double targetVy;
 
+    /** Creates an enemy with the same multiplier for all base stats. */
+    protected Enemy(double x, double y, double radius, int baseHealth,
+                    double scale, double maxSpeed, int contactDamage) {
+        this(x, y, radius, baseHealth, EnemyDifficulty.uniform(scale), maxSpeed, contactDamage);
+    }
+
     /**
      * @param x,y           spawn position in world coordinates
      * @param radius        unscaled collision radius (px); scaled internally
      * @param baseHealth    unscaled starting health
-     * @param scale         difficulty multiplier (1.0 = base)
+     * @param difficulty    multipliers for the enemy's base stats
      * @param maxSpeed      unscaled top speed (px/s)
      * @param contactDamage unscaled contact damage
      */
     protected Enemy(double x, double y, double radius, int baseHealth,
-                    double scale, double maxSpeed, int contactDamage) {
-        super(x, y, radius * scale, Math.max(1, (int) Math.round(baseHealth * scale)));
-        this.scale = scale;
-        this.maxSpeed = maxSpeed * scale;
-        this.contactDamage = Math.max(1, (int) Math.round(contactDamage * scale));
+                    EnemyDifficulty difficulty, double maxSpeed, int contactDamage) {
+        super(x, y, radius * difficulty.size(), Math.max(1, (int) Math.round(baseHealth * difficulty.health())));
+        this.difficulty = difficulty;
+        this.maxSpeed = maxSpeed * difficulty.speed();
+        this.contactDamage = scaledDamage(contactDamage);
         this.maxHealthValue = getHealth();
         // Mass grows with the (already-scaled) radius so larger/tougher enemies
         // are heavier and deflect less on impact.
-        setMass((radius / 11.0) * (radius / 11.0));
+        setMass((this.radius / 11.0) * (this.radius / 11.0));
+    }
+
+    protected final int scaledDamage(int baseDamage) {
+        return Math.max(1, (int) Math.round(baseDamage * difficulty.damage()));
     }
 
     /**
@@ -126,9 +134,13 @@ public abstract class Enemy extends Entity {
         };
     }
 
-    public double getScale() { return scale; }
+    /** Health multiplier for this enemy's starting stats. */
+    public double getScale() { return difficulty.health(); }
     public int getContactDamage() { return contactDamage; }
     public double getMaxSpeed() { return maxSpeed; }
+
+    /** Transfers any shots released during the latest update into the hostile projectile list. */
+    void addProjectiles(List<Projectile> enemyProjectiles) { }
 
     /** Starting (scaled) maximum hit points. */
     public int getMaxHealthValue() { return maxHealthValue; }

@@ -1,5 +1,6 @@
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.awt.Color;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -82,6 +83,32 @@ class PointDefenseTest {
         assertTrue(pulse.isAlive());
         pulse.update(0.15);
         assertFalse(pulse.isAlive());
+    }
+
+    @Test
+    void interceptsTheIncomingShotAcrossASeamBeforeZappingAnEnemy() {
+        PointDefense weapon = new PointDefense();
+        Player ship = new Player(1500, 20);
+        Scout enemy = new Scout(1540, 20);
+        Projectile incoming = hostileShot(1500, 2940);
+        Projectile receding = hostileShot(1500, 65);
+        Projectile passing = hostileShot(1585, 2930);
+        weapon.trackHostileProjectiles(List.of(receding, incoming, passing));
+
+        assertTrue(weapon.update(0, false, ship, List.of(enemy)).isEmpty());
+        assertTrue(incoming.isAlive());
+        Projectile interception = weapon.update(0, true, ship, List.of(enemy)).getFirst();
+        assertFalse(incoming.isAlive());
+        assertTrue(receding.isAlive());
+        assertTrue(passing.isAlive());
+        assertFalse(interception.collides(enemy));
+
+        assertTrue(weapon.update(0.20, true, ship, List.of(enemy)).isEmpty());
+        assertTrue(weapon.update(0.21, true, ship, List.of(enemy)).getFirst().collides(enemy));
+    }
+
+    private static Projectile hostileShot(double x, double y) {
+        return new Projectile(x, y, 0, 420, 1.0, 10, "Test shot", false, 4, Color.ORANGE);
     }
 
     private static void assertTargets(List<Projectile> pulses, Scout... targets) {

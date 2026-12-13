@@ -1,3 +1,4 @@
+import java.awt.Color;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -17,15 +18,15 @@ import java.util.List;
  *   <li><b>Rank 8 — SPREAD BURST:</b> a six-shot fan.</li>
  * </ul>
  *
- * <p>At rank 1 this reproduces the original cannon exactly: one 10-damage bolt per
- * ready tick, 0.25&nbsp;s cadence, 650&nbsp;px lock range, 40° cone.
+ * <p>At rank 1 it fires one 10-damage bolt per ready tick on a 0.25&nbsp;s cadence.
+ * Its broad forward fan covers the space just ahead of the ship as the cannon ranks up.
  */
 public class PulseCannon extends Weapon {
 
     private static final double COOLDOWN = 0.25;   // rank-1 seconds between shots
-    private static final double LIFETIME = 1.4;    // seconds projectile lives
-    private static final double TARGETING_RANGE = 650.0; // px (base; rank widens it)
+    private static final double TARGETING_RANGE = 480.0; // px (base; rank widens it)
     private static final double CONE_DEGREES = 40.0;     // lock cone width
+    private static final Color PIERCING_COLOR = new Color(160, 255, 215);
 
     public PulseCannon() {
         this(WeaponType.PULSE_CANNON);
@@ -65,8 +66,9 @@ public class PulseCannon extends Weapon {
         double[] base = getLockedDirection(shooter);
         int count = getProjectilesPerShot();
         boolean pierce = isPiercing();
-        String name = getName();
-        int dmg = getDamage();
+        int damage = getDamage();
+        double lifetime = getTargetingRange() / Projectile.BASE_SPEED + 0.06;
+        Color color = pierce ? PIERCING_COLOR : type.color;
 
         for (int i = 0; i < count; i++) {
             double[] dir = getVolleyDirection(base, i);
@@ -74,7 +76,8 @@ public class PulseCannon extends Weapon {
                     shooter.getNoseX(), shooter.getNoseY(),
                     dir[0], dir[1],
                     shooter.getVx(), shooter.getVy(),
-                    LIFETIME, dmg, name, pierce));
+                    lifetime, damage, getName(), pierce, Projectile.BASE_SPEED,
+                    Projectile.RADIUS, color));
         }
     }
 }

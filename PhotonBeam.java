@@ -1,24 +1,32 @@
+import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Graphics2D;
+import java.awt.RenderingHints;
 import java.awt.geom.Line2D;
 import java.util.List;
 
-/** A beam that deals repeated piercing damage during each burst, then recharges. */
+/** A ship-aimed piercing beam that intensifies on a sustained burst. */
 public class PhotonBeam extends Weapon {
     private static final double BURST_DURATION = 0.70;
+    private static final double EXTENDED_BURST_DURATION = 1.05;
     private static final double COOLDOWN = 0.70;
     private static final double DAMAGE_INTERVAL = 0.20;
     private static final double RANGE = 480.0;
-    private static final double CONE_DEGREES = 38.0;
-    private static final int MAX_RAYS = 6;
+    private static final double FOCUS_START = 0.36;
+    private static final double BASE_HALF_WIDTH = 4.0;
+    private static final double WIDE_HALF_WIDTH = 8.0;
+    private static final double FOCUS_WIDTH_BONUS = 5.0;
+    private static final double FOCUS_DAMAGE_BONUS = 0.85;
+    private static final double MAX_RANK_FOCUS_BONUS = 1.45;
 
     private BeamEffect active;
+    private double burstDuration;
     private double burstRemaining;
     private double damageTimer;
 
     public PhotonBeam() {
-        super(WeaponType.PHOTON_BEAM, COOLDOWN, RANGE, CONE_DEGREES);
+        super(WeaponType.PHOTON_BEAM, COOLDOWN, RANGE, 0.0);
     }
 
     @Override
@@ -27,8 +35,6 @@ public class PhotonBeam extends Weapon {
     @Override
     public List<Projectile> update(double dt, boolean firing, Entity shooter,
                                    List<? extends Entity> targets) {
-        acquireTarget(shooter, targets);
-
         if (active != null) {
             if (!firing) {
                 startCooldown();
@@ -50,7 +56,8 @@ public class PhotonBeam extends Weapon {
         if (!firing || !isReady()) return List.of();
 
         active = new BeamEffect(getName(), type.color);
-        burstRemaining = BURST_DURATION;
+        burstDuration = rank >= 5 ? EXTENDED_BURST_DURATION : BURST_DURATION;
+        burstRemaining = burstDuration;
         scheduleDamageTick();
         refreshBeam(shooter, true);
         return List.of(active);
@@ -61,10 +68,13 @@ public class PhotonBeam extends Weapon {
     }
 
     private void refreshBeam(Entity shooter, boolean damageTick) {
-        double[] aim = getLockedDirection(shooter);
-        double heading = Math.atan2(aim[0], -aim[1]);
-        active.refresh(shooter, heading, getTargetingRange(), getSpreadDegrees(),
-                getProjectilesPerShot(), getDamage(), damageTick);
+        double elapsed = burstDuration - burstRemaining;
+        double focus = Math.clamp((elapsed - FOCUS_START) / (burstDuration - FOCUS_START), 0.0, 1.0);
+        double focusBonus = rank >= 8 ? MAX_RANK_FOCUS_BONUS : FOCUS_DAMAGE_BONUS;
+        int damage = (int) Math.round(getDamage() * (1.0 + focusBonus * focus));
+        double width = rank >= 3 ? WIDE_HALF_WIDTH : BASE_HALF_WIDTH;
+        active.refresh(shooter, getTargetingRange(), width + FOCUS_WIDTH_BONUS * focus,
+                damage, focus, damageTick);
     }
 
     private void startCooldown() {
@@ -86,23 +96,17 @@ public class PhotonBeam extends Weapon {
     }
 
     private static final class BeamEffect extends Projectile {
-        private static final double HALF_WIDTH = 4.0;
-        private static final BasicStroke GLOW_STROKE =
-                new BasicStroke(8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
-        private static final BasicStroke RAY_STROKE =
-                new BasicStroke(3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
         private static final BasicStroke CORE_STROKE =
                 new BasicStroke(1f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
 
         private final Color glow;
         private final Color tint;
-        private final double[] startX = new double[MAX_RAYS];
-        private final double[] startY = new double[MAX_RAYS];
-        private final double[] rayX = new double[MAX_RAYS];
-        private final double[] rayY = new double[MAX_RAYS];
-        private final double[] rayLengthSquared = new double[MAX_RAYS];
-        private int rays;
+        private double dirX;
+        private double dirY;
+        private double range;
         private int damage;
+        private double halfWidth;
+        private double focus;
         private boolean damageTick;
 
         private BeamEffect(String name, Color tint) {
@@ -111,46 +115,17 @@ public class PhotonBeam extends Weapon {
             glow = new Color(tint.getRed(), tint.getGreen(), tint.getBlue(), 70);
         }
 
-        private void refresh(Entity shooter, double heading, double range, double spreadDegrees,
-                             int count, int damage, boolean damageTick) {
+        private void refresh(Entity shooter, double range, double halfWidth,
+                             int damage, double focus, boolean damageTick) {
+            dirX = Math.sin(shooter.getAngle());
+            dirY = -Math.cos(shooter.getAngle());
+            setPosition(shooter.getNoseX(), shooter.getNoseY());
+            this.range = range;
+            this.halfWidth = halfWidth;
             this.damage = damage;
             this.damageTick = damageTick;
+            this.focus = focus;
             if (damageTick) clearStruck();
-
-            rays = 0;
-            double noseX = shooter.getNoseX();
-            double noseY = shooter.getNoseY();
-            addRay(noseX, noseY, heading, range);
-            if (count >= 3) {
-                double halfSpread = Math.toRadians(spreadDegrees) / 2.0;
-                addRay(noseX, noseY, heading - halfSpread, range);
-                addRay(noseX, noseY, heading + halfSpread, range);
-            }
-            if (count >= 4) {
-                addHullRay(shooter, shooter.getAngle() + Math.PI, range * 0.75);
-            }
-            if (count >= 6) {
-                double shipHeading = shooter.getAngle();
-                addHullRay(shooter, shipHeading - Math.PI / 2, range * 0.65);
-                addHullRay(shooter, shipHeading + Math.PI / 2, range * 0.65);
-            }
-            setPosition(noseX, noseY);
-        }
-
-        private void addHullRay(Entity shooter, double heading, double length) {
-            double offset = shooter.getRadius();
-            double startX = shooter.getX() + Math.sin(heading) * offset;
-            double startY = shooter.getY() - Math.cos(heading) * offset;
-            addRay(startX, startY, heading, length);
-        }
-
-        private void addRay(double x, double y, double heading, double length) {
-            startX[rays] = World.wrapX(x);
-            startY[rays] = World.wrapY(y);
-            rayX[rays] = Math.sin(heading) * length;
-            rayY[rays] = -Math.cos(heading) * length;
-            rayLengthSquared[rays] = length * length;
-            rays++;
         }
 
         @Override
@@ -162,40 +137,39 @@ public class PhotonBeam extends Weapon {
         @Override
         public boolean collides(Entity target) {
             if (!isAlive() || !damageTick) return false;
-            double reach = target.getRadius() + HALF_WIDTH;
-            for (int i = 0; i < rays; i++) {
-                double dx = World.wrappedDx(startX[i], target.getX());
-                double dy = World.wrappedDy(startY[i], target.getY());
-                double along = (dx * rayX[i] + dy * rayY[i]) / rayLengthSquared[i];
-                double nearest = Math.max(0, Math.min(1, along));
-                double gapX = dx - nearest * rayX[i];
-                double gapY = dy - nearest * rayY[i];
-                if (gapX * gapX + gapY * gapY <= reach * reach) return true;
-            }
-            return false;
+            double dx = World.wrappedDx(x, target.getX());
+            double dy = World.wrappedDy(y, target.getY());
+            double along = Math.clamp(dx * dirX + dy * dirY, 0.0, range);
+            double gapX = dx - along * dirX;
+            double gapY = dy - along * dirY;
+            double reach = target.getRadius() + halfWidth;
+            return gapX * gapX + gapY * gapY <= reach * reach;
         }
 
         @Override
         public void draw(Graphics2D g2, int viewWidth, int viewHeight, int cameraX, int cameraY) {
             if (!isAlive()) return;
             Graphics2D beam = (Graphics2D) g2.create();
-            double halfWidth = viewWidth / 2.0;
-            double halfHeight = viewHeight / 2.0;
-            Line2D line = new Line2D.Double();
-            for (int i = 0; i < rays; i++) {
-                double sx = halfWidth + World.wrappedDx(cameraX + halfWidth, startX[i]);
-                double sy = halfHeight + World.wrappedDy(cameraY + halfHeight, startY[i]);
-                line.setLine(sx, sy, sx + rayX[i], sy + rayY[i]);
-                beam.setStroke(GLOW_STROKE);
-                beam.setColor(glow);
-                beam.draw(line);
-                beam.setStroke(RAY_STROKE);
-                beam.setColor(tint);
-                beam.draw(line);
-                beam.setStroke(CORE_STROKE);
-                beam.setColor(Color.WHITE);
-                beam.draw(line);
-            }
+            beam.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            beam.setComposite(AlphaComposite.SrcOver.derive((float) (0.75 + 0.25 * focus)));
+            BasicStroke glowStroke = new BasicStroke((float) (2.0 * halfWidth),
+                    BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
+            BasicStroke rayStroke = new BasicStroke((float) (3.0 + 5.0 * focus),
+                    BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
+            double viewHalfWidth = viewWidth / 2.0;
+            double viewHalfHeight = viewHeight / 2.0;
+            double sx = viewHalfWidth + World.wrappedDx(cameraX + viewHalfWidth, x);
+            double sy = viewHalfHeight + World.wrappedDy(cameraY + viewHalfHeight, y);
+            Line2D line = new Line2D.Double(sx, sy, sx + dirX * range, sy + dirY * range);
+            beam.setStroke(glowStroke);
+            beam.setColor(glow);
+            beam.draw(line);
+            beam.setStroke(rayStroke);
+            beam.setColor(tint);
+            beam.draw(line);
+            beam.setStroke(CORE_STROKE);
+            beam.setColor(Color.WHITE);
+            beam.draw(line);
             beam.dispose();
         }
     }

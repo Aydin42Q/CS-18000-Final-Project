@@ -132,6 +132,29 @@ public class Projectile extends Entity {
         update(dt);
     }
 
+    /** First circle overlap along a wrapped movement step, or infinity on a miss. */
+    double sweepEntryFraction(Entity other, double midX, double midY, double stepX, double stepY) {
+        double dx = World.wrappedDx(midX, other.getX());
+        double dy = World.wrappedDy(midY, other.getY());
+        double reach = radius + other.getRadius();
+        double lengthSquared = stepX * stepX + stepY * stepY;
+        if (lengthSquared == 0) {
+            return dx * dx + dy * dy < reach * reach ? 0 : Double.POSITIVE_INFINITY;
+        }
+
+        double closest = (dx * stepX + dy * stepY) / lengthSquared;
+        double cross = dx * stepY - dy * stepX;
+        double halfChordSquared = reach * reach - cross * cross / lengthSquared;
+        if (halfChordSquared <= 0) return Double.POSITIVE_INFINITY;
+
+        // Relative to the sweep midpoint, the frame covers fractions -0.5 to 0.5.
+        double halfChord = Math.sqrt(halfChordSquared / lengthSquared);
+        double entry = closest - halfChord;
+        double exit = closest + halfChord;
+        if (entry >= 0.5 || exit <= -0.5) return Double.POSITIVE_INFINITY;
+        return Math.max(0, entry + 0.5);
+    }
+
     public double getX() { return x; }
     public double getY() { return y; }
     public double getVx() { return vx; }
