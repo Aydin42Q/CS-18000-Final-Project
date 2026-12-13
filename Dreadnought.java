@@ -102,8 +102,9 @@ public class Dreadnought extends Enemy {
     }
 
     @Override
-    public void draw(Graphics2D g2, int viewWidth, int viewHeight, int cameraX, int cameraY) {
-        double extent = radius;
+    protected void drawForSector(Graphics2D g2, int viewWidth, int viewHeight,
+                                 int cameraX, int cameraY, HullStyle style) {
+        double extent = style.drawMargin(radius, radius);
         if (windupRemaining > 0) {
             double speed = Math.hypot(vx, vy);
             extent += speed / VELOCITY_RESPONSE + (SHOT_SPEED + speed) * SHOT_LIFETIME;
@@ -114,13 +115,13 @@ public class Dreadnought extends Enemy {
                 double sy = y - cameraY + oy * World.WORLD_HEIGHT;
                 if (sx >= -extent && sx < viewWidth + extent
                         && sy >= -extent && sy < viewHeight + extent) {
-                    drawShip(g2, sx, sy);
+                    drawShip(g2, sx, sy, style);
                 }
             }
         }
     }
 
-    private void drawShip(Graphics2D g2, double screenX, double screenY) {
+    private void drawShip(Graphics2D g2, double screenX, double screenY, HullStyle style) {
         Graphics2D g = (Graphics2D) g2.create();
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g.translate(screenX, screenY);
@@ -138,11 +139,8 @@ public class Dreadnought extends Enemy {
         hull.lineTo(-0.96 * r, -0.20 * r);
         hull.closePath();
 
-        g.setColor(HULL_FILL);
-        g.fill(hull);
         g.setStroke(HULL_STROKE);
-        g.setColor(HULL_COLOR);
-        g.draw(hull);
+        style.drawHull(g, hull, radius, HULL_FILL, HULL_COLOR);
 
         g.setColor(PLATE_COLOR);
         for (int side = -1; side <= 1; side += 2) {

@@ -1,8 +1,11 @@
 import java.awt.*;
+import java.awt.event.ActionEvent;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import javax.swing.*;
@@ -25,6 +28,33 @@ public class GamePanel extends JPanel implements Runnable {
     private final World world;
     private final Player player;
     private final InputHandler input;
+    private final FrontEndMenu frontEndMenu;
+
+    enum Level {
+        SECTOR_ONE(1, 1.0, 0, EnemyDifficulty.uniform(1.0)),
+        SECTOR_TWO(2, 0.90, 4, new EnemyDifficulty(1.18, 1.10, 1.05, 1.04)),
+        SECTOR_THREE(3, 0.80, 8, new EnemyDifficulty(1.38, 1.22, 1.10, 1.08)),
+        SANDBOX(0, 1.0, 0, EnemyDifficulty.uniform(1.0));
+
+        final int sectorNumber;
+        final double spawnIntervalFactor;
+        final int extraEnemies;
+        private final EnemyDifficulty enemyMultipliers;
+
+        Level(int sectorNumber, double spawnIntervalFactor, int extraEnemies,
+              EnemyDifficulty enemyMultipliers) {
+            this.sectorNumber = sectorNumber;
+            this.spawnIntervalFactor = spawnIntervalFactor;
+            this.extraEnemies = extraEnemies;
+            this.enemyMultipliers = enemyMultipliers;
+        }
+
+        EnemyDifficulty difficultyAt(double seconds) {
+            return EnemyDifficulty.atTime(seconds).scaledBy(enemyMultipliers);
+        }
+    }
+
+    private Level level = Level.SECTOR_ONE;
     /** All equipped weapons, driven on independent cooldowns (SPEC §7). */
     private final WeaponLoadout loadout = new WeaponLoadout();
     private final List<Projectile> projectiles = new ArrayList<>();
@@ -34,12 +64,8 @@ public class GamePanel extends JPanel implements Runnable {
     private final List<Asteroid> asteroids = new ArrayList<>();
     private final List<Pickup> pickups = new ArrayList<>();
 
-    /**
-     * Meta-progression that coins are banked into as they are collected (SPEC §12
-     * "Saving: As currency is collected"). In-memory for now (null save path);
-     * wiring the on-disk file and the shop menu is a separate progression task.
-     */
-    private final ProgressionManager progression = new ProgressionManager(null);
+    /** Shared banked coins and sector unlocks (SPEC §12). */
+    private final ProgressionManager progression;
 
     /** Per-run tallies summarised on the death / run-completed screen (SPEC §3). */
     private final RunStats runStats = new RunStats();
@@ -50,12 +76,12 @@ public class GamePanel extends JPanel implements Runnable {
     private final UpgradeGenerator upgradeGenerator = new UpgradeGenerator();
 
     /**
-     * High-level run phase. {@link #PLAYING} advances the simulation; {@link #LEVEL_UP}
-     * freezes it behind the {@link LevelUpMenu} (SPEC §10 "Level-up behavior: Freeze
-     * simulation"); {@link #VICTORY} and {@link #GAME_OVER} freeze it behind a
+     * High-level game state. The menu and run overlays keep the simulation frozen.
+     * {@link Phase#LEVEL_UP} shows the {@link LevelUpMenu} (SPEC §10);
+     * {@link Phase#VICTORY} and {@link Phase#GAME_OVER} show a
      * {@link RunEndMenu} overlay so the mouse can drive the run-end actions (SPEC §3 / §11).
      */
-    private enum Phase { PLAYING, LEVEL_UP, VICTORY, GAME_OVER }
+    private enum Phase { MENU, PLAYING, LEVEL_UP, VICTORY, GAME_OVER }
 
     /**
      * The level-up overlay currently shown while {@link #phase} is {@link Phase#LEVEL_UP}
@@ -66,7 +92,7 @@ public class GamePanel extends JPanel implements Runnable {
     private LevelUpMenu levelUpMenu = null;
 
     /** Current run phase; only {@link #PLAYING} lets {@link #update(double)} advance. */
-    private volatile Phase phase = Phase.PLAYING;
+    private volatile Phase phase = Phase.MENU;
 
     /**
      * The overlay currently presented (victory / defeat / completed), or {@code null}
@@ -74,13 +100,6 @@ public class GamePanel extends JPanel implements Runnable {
      * transition and re-laid-out each frame in {@link #draw(Graphics2D)}.
      */
     private volatile RunEndMenu currentMenu = null;
-
-    /**
-     * True once the player survives the 3-minute victory threshold. This is the
-     * internal victory flag: it does NOT reset on restart, so it can gate map/sector
-     * unlocks for the session (SPEC §11 "unlock new maps ... on victory", §12).
-     */
-    private volatile boolean victoryEarned = false;
 
     /** True once the player has continued into endless mode after the victory screen. */
     private volatile boolean endlessMode = false;
@@ -104,6 +123,12 @@ public class GamePanel extends JPanel implements Runnable {
     private final Object modelLock = new Object();
 
     public GamePanel() {
+        this(new ProgressionManager(null));
+    }
+
+    GamePanel(ProgressionManager progression) {
+        this.progression = progression;
+        setLayout(new BorderLayout());
         setPreferredSize(new Dimension(VIEW_WIDTH, VIEW_HEIGHT));
         setBackground(new Color(5, 5, 20));
         setFocusable(true);
@@ -111,12 +136,20 @@ public class GamePanel extends JPanel implements Runnable {
         world = new World();
         player = new Player(World.WORLD_WIDTH / 2.0, World.WORLD_HEIGHT / 2.0);
         input = new InputHandler();
-        // Starting weapon for a new run.
-        loadout.add(WeaponType.PULSE_CANNON);
+        frontEndMenu = new FrontEndMenu(world, this::startRun, this::quit,
+                this::isLevelUnlocked, this::unlockAllSectors);
+        add(frontEndMenu, BorderLayout.CENTER);
 
         addKeyListener(input);
+        getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "mainMenu");
+        getActionMap().put("mainMenu", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent event) {
+                showMainMenu();
+            }
+        });
 
-        // Overlays (run-end + level-up) are hit-tested from raw mouse coordinates on
+        // In-run overlays are hit-tested from raw mouse coordinates on
         // this canvas (they are drawn with Graphics2D, not Swing components).
         MouseAdapter mouse = new MouseAdapter() {
             @Override
@@ -153,9 +186,6 @@ public class GamePanel extends JPanel implements Runnable {
         };
         addMouseListener(mouse);
         addMouseMotionListener(mouse);
-
-        // Scatter a sparse initial asteroid field so the world opens populated.
-        seedInitialAsteroids();
     }
 
     public void startGame() {
@@ -170,6 +200,38 @@ public class GamePanel extends JPanel implements Runnable {
         running = false;
     }
 
+    void showMainMenu() {
+        synchronized (modelLock) {
+            input.reset();
+            currentMenu = null;
+            levelUpMenu = null;
+            menuHover = -1;
+            phase = Phase.MENU;
+        }
+        frontEndMenu.setVisible(true);
+        frontEndMenu.showMainMenu();
+        repaint();
+    }
+
+    private void quit() {
+        stopGame();
+        Window window = SwingUtilities.getWindowAncestor(this);
+        if (window != null) window.dispose();
+    }
+
+    private boolean isLevelUnlocked(Level candidate) {
+        synchronized (modelLock) {
+            return candidate == Level.SANDBOX
+                    || progression.isSectorUnlocked(Integer.toString(candidate.sectorNumber));
+        }
+    }
+
+    private void unlockAllSectors() {
+        synchronized (modelLock) {
+            progression.unlockAllSectorsTemporary();
+        }
+    }
+
     /**
      * Handles a click on a {@link RunEndMenu} button, whichever overlay is showing
      * (victory / defeat / completed).
@@ -178,8 +240,7 @@ public class GamePanel extends JPanel implements Runnable {
      *       resumes the run in endless mode (SPEC §11 "Endless mode").</li>
      *   <li>{@link RunEndMenu.Action#RESTART} begins a fresh run in place (SPEC §3
      *       "start a fresh run ... without restarting the application").</li>
-     *   <li>{@link RunEndMenu.Action#MAIN_MENU} is a placeholder — the main-menu screen
-     *       is a separate task, so it currently behaves like a restart.</li>
+     *   <li>{@link RunEndMenu.Action#MAIN_MENU} returns to the main menu.</li>
      *   <li>{@link RunEndMenu.Action#QUIT} closes the window.</li>
      * </ul>
      */
@@ -189,12 +250,13 @@ public class GamePanel extends JPanel implements Runnable {
                 continueEndless();
                 break;
             case RESTART:
+                startRun(level);
+                break;
             case MAIN_MENU:
-                restartRun();
+                showMainMenu();
                 break;
             case QUIT:
-                stopGame();
-                System.exit(0);
+                quit();
                 break;
             default:
                 break;
@@ -217,23 +279,19 @@ public class GamePanel extends JPanel implements Runnable {
     }
 
     /**
-     * Wipes all per-run state and starts a brand-new run from the application's
-     * running instance (SPEC §3 / §11 restart). Must run under {@link #modelLock} so
-     * it never races the game thread's {@link #update(double)}.
-     *
-     * <p>The session-wide {@link #victoryEarned} flag is intentionally NOT cleared:
-     * once the player has beaten the 3-minute mark, later restarts stay eligible for
-     * the unlocks that victory grants (SPEC §11 / §12).
+     * Starts a fresh run for the selected level, either from level select or after defeat.
      */
-    private void restartRun() {
+    private void startRun(Level selectedLevel) {
         synchronized (modelLock) {
+            if (!isLevelUnlocked(selectedLevel)) return;
+            level = selectedLevel;
             runStats.reset();
             runTime = 0.0;
             asteroidSpawnTimer = ASTEROID_SPAWN_INTERVAL;
-            enemySpawnTimer = INITIAL_ENEMY_DELAY;
+            enemySpawnTimer = INITIAL_ENEMY_DELAY * level.spawnIntervalFactor;
             enemySpawnIndex = 0;
             spawnPhase = 0;
-            input.clearNumberKeys();
+            input.reset();
             projectiles.clear();
             enemyProjectiles.clear();
             blastFlashes.clear();
@@ -249,11 +307,13 @@ public class GamePanel extends JPanel implements Runnable {
             // Purchased permanent benefits carry into the new run (SPEC §12).
             progression.applyToPlayer(player);
             seedInitialAsteroids();
-            menuHover = -1;
             currentMenu = null;
             endlessMode = false;
             phase = Phase.PLAYING;
         }
+        frontEndMenu.setVisible(false);
+        requestFocusInWindow();
+        repaint();
     }
 
     @Override
@@ -272,7 +332,7 @@ public class GamePanel extends JPanel implements Runnable {
             synchronized (modelLock) {
                 update(dt);
             }
-            render();
+            if (phase != Phase.MENU) render();
 
             // Simple frame pacing
             try {
@@ -290,9 +350,7 @@ public class GamePanel extends JPanel implements Runnable {
             return;
         }
 
-        // When a run-end overlay is showing (victory screen or game-over) the
-        // simulation is frozen: it is driven entirely from the render path, so skip
-        // all world updates until the mouse dismisses it (SPEC §3 / §11).
+        // Menu and run-end states leave the simulation frozen (SPEC §3 / §11).
         if (phase != Phase.PLAYING) {
             input.clearNumberKeys();
             return;
@@ -304,7 +362,7 @@ public class GamePanel extends JPanel implements Runnable {
         // TESTING FEATURE: press L to jump the run timer ahead by 30 seconds, e.g. to
         // reach the 3-minute victory threshold quickly. Because it only moves runTime,
         // the victory check at the end of this method fires on the next evaluation.
-        if (input.consumeTimeSkip()) {
+        if (input.consumeTimeSkip() && level != Level.SANDBOX) {
             runTime += TIME_SKIP_SECONDS;
         }
 
@@ -319,7 +377,7 @@ public class GamePanel extends JPanel implements Runnable {
             levelSystem.addXp(levelSystem.getXpToNext());
         }
 
-        maybeSpawnEnemy(dt);
+        if (level != Level.SANDBOX) maybeSpawnEnemy(dt);
         // Keep a sparse population of asteroids adrift in the world.
         maybeSpawnAsteroid(dt);
 
@@ -384,7 +442,7 @@ public class GamePanel extends JPanel implements Runnable {
         for (int i = asteroids.size() - 1; i >= 0; i--) {
             Asteroid a = asteroids.get(i);
             if (!a.isAlive()) {
-                Pickup drop = a.rollDrop(a.getScale());
+                Pickup drop = a.rollDrop(a.getScale(), Math.max(1, level.sectorNumber));
                 if (drop != null) pickups.add(drop);
                 runStats.recordAsteroidDestroyed();
                 asteroids.remove(i);
@@ -411,7 +469,7 @@ public class GamePanel extends JPanel implements Runnable {
         // pops the victory overlay once. It cannot re-fire while showing (the phase gate
         // at the top of this method) and is suppressed for the rest of the run once the
         // player continues into endless (SPEC §11 "Victory" / "Endless mode").
-        if (!endlessMode && runTime >= RunStats.VICTORY_TIME) {
+        if (level != Level.SANDBOX && !endlessMode && runTime >= RunStats.VICTORY_TIME) {
             enterVictory();
         }
     }
@@ -481,8 +539,7 @@ public class GamePanel extends JPanel implements Runnable {
             case WEAPON_UPGRADE -> loadout.upgrade(opt.weaponType);
             case STAT -> player.applyStat(opt.statType, opt.statValue);
             case CONSOLATION -> {
-                progression.addMoney(opt.coins);
-                runStats.recordCoins(opt.coins);
+                bankCoins(opt.coins);
                 player.heal(opt.hp);
             }
             default -> { }
@@ -491,18 +548,34 @@ public class GamePanel extends JPanel implements Runnable {
 
     /**
      * Transitions into the frozen victory overlay (SPEC §11 "Victory: Survive 180
-     * seconds"). Raises the session-wide {@link #victoryEarned} flag — the internal
-     * unlock token that persists across restarts so new maps/sectors can be gated on
-     * it (SPEC §11 / §12) — and offers the endless-continuation choice.
+     * seconds") and offers the endless-continuation choice.
      */
     private void enterVictory() {
-        victoryEarned = true;
         runStats.setSurvivalTime(runTime);
-        RunEndMenu menu = RunEndMenu.victory();
+        RunEndMenu menu = createVictoryMenu();
         menu.layout(getWidth(), getHeight());
         currentMenu = menu;
         menuHover = -1;
         phase = Phase.VICTORY;
+    }
+
+    private RunEndMenu createVictoryMenu() {
+        int nextSector = level.sectorNumber + 1;
+        String currentId = Integer.toString(level.sectorNumber);
+        String nextId = Integer.toString(nextSector);
+        if (nextSector > ProgressionManager.SECTOR_COUNT
+                || !progression.isSectorPermanentlyUnlocked(currentId)
+                || progression.isSectorPermanentlyUnlocked(nextId)) {
+            return RunEndMenu.victory();
+        }
+
+        try {
+            progression.unlockSector(nextId);
+            return RunEndMenu.victory("Sector " + nextSector + " unlocked");
+        } catch (UncheckedIOException ex) {
+            System.err.println(ex);
+            return RunEndMenu.victory("Sector " + nextSector + " unlocked for this session");
+        }
     }
 
     /**
@@ -515,7 +588,7 @@ public class GamePanel extends JPanel implements Runnable {
      */
     private void enterGameOver() {
         runStats.setSurvivalTime(runTime);
-        RunEndMenu menu = victoryEarned ? RunEndMenu.completed() : RunEndMenu.defeat();
+        RunEndMenu menu = endlessMode ? RunEndMenu.completed() : RunEndMenu.defeat();
         menu.layout(getWidth(), getHeight());
         currentMenu = menu;
         menuHover = -1;
@@ -537,6 +610,13 @@ public class GamePanel extends JPanel implements Runnable {
                     EnemyType.KAMIKAZE, EnemyType.SCOUT, EnemyType.DREADNOUGHT, EnemyType.INTERCEPTOR },
             { EnemyType.SCOUT, EnemyType.ANNIHILATOR, EnemyType.KAMIKAZE, EnemyType.INTERCEPTOR,
                     EnemyType.GUNSHIP, EnemyType.DREADNOUGHT, EnemyType.SCOUT, EnemyType.INTERCEPTOR }
+    };
+    private static final EnemyType[] SECTOR_TWO_OPENING = {
+            EnemyType.SCOUT, EnemyType.GUNSHIP, EnemyType.INTERCEPTOR, EnemyType.SCOUT
+    };
+    private static final EnemyType[] SECTOR_THREE_OPENING = {
+            EnemyType.SCOUT, EnemyType.INTERCEPTOR, EnemyType.GUNSHIP,
+            EnemyType.KAMIKAZE, EnemyType.SCOUT, EnemyType.DREADNOUGHT
     };
     private static final String[] PHASE_LABELS = { "PHASE I", "PHASE II", "PHASE III", "ENDLESS" };
     private static final int[] SCOUT_PACK_SIZES = { 2, 3, 4, 5 };
@@ -563,7 +643,7 @@ public class GamePanel extends JPanel implements Runnable {
     private void spawnTestEnemy(EnemyType type) {
         double[] sp = World.spawnJustOffscreen(player.getX(), player.getY(),
                 VIEW_WIDTH, VIEW_HEIGHT, SPAWN_MARGIN);
-        enemies.add(type.create(sp[0], sp[1], EnemyDifficulty.atTime(runTime)));
+        enemies.add(type.create(sp[0], sp[1], level.difficultyAt(runTime)));
     }
 
     private int encounterPhase() {
@@ -576,7 +656,7 @@ public class GamePanel extends JPanel implements Runnable {
         if (wave != spawnPhase) {
             spawnPhase = wave;
             enemySpawnIndex = 0;
-            enemySpawnTimer = Math.min(enemySpawnTimer, 0.55);
+            enemySpawnTimer = Math.min(enemySpawnTimer, 0.55 * level.spawnIntervalFactor);
         }
         enemySpawnTimer -= dt;
         if (enemySpawnTimer > 0) return;
@@ -585,20 +665,21 @@ public class GamePanel extends JPanel implements Runnable {
         double py = player.getY();
         enemies.removeIf(enemy -> enemy.isAlive()
                 && World.wrappedDistance(px, py, enemy.getX(), enemy.getY()) > ACTIVE_ENEMY_RANGE);
-        int available = ENEMY_LIMITS[wave] - enemies.size();
+        int available = ENEMY_LIMITS[wave] + level.extraEnemies - enemies.size();
         if (available <= 0) {
             enemySpawnTimer = 0.25;
             return;
         }
 
-        EnemyType[] roster = ENEMY_ROSTERS[wave];
+        EnemyType[] roster = rosterForPhase(wave);
         EnemyType type = roster[enemySpawnIndex];
         enemySpawnIndex = (enemySpawnIndex + 1) % roster.length;
         double minutes = runTime / 60.0;
-        enemySpawnTimer = Math.max(0.55, 3.8 / (1.0 + 0.50 * minutes + 0.14 * minutes * minutes));
+        enemySpawnTimer = level.spawnIntervalFactor
+                * Math.max(0.55, 3.8 / (1.0 + 0.50 * minutes + 0.14 * minutes * minutes));
 
         double[] spawn = World.spawnJustOffscreen(px, py, VIEW_WIDTH, VIEW_HEIGHT, SPAWN_MARGIN);
-        EnemyDifficulty difficulty = EnemyDifficulty.atTime(runTime);
+        EnemyDifficulty difficulty = level.difficultyAt(runTime);
         if (type == EnemyType.SCOUT) {
             int packSize = SCOUT_PACK_SIZES[wave];
             if (runTime >= (wave + 0.5) * SECONDS_PER_PHASE) packSize++;
@@ -606,6 +687,15 @@ public class GamePanel extends JPanel implements Runnable {
         } else {
             enemies.add(type.create(spawn[0], spawn[1], difficulty));
         }
+    }
+
+    private EnemyType[] rosterForPhase(int wave) {
+        if (wave != 0) return ENEMY_ROSTERS[wave];
+        return switch (level) {
+            case SECTOR_TWO -> SECTOR_TWO_OPENING;
+            case SECTOR_THREE -> SECTOR_THREE_OPENING;
+            default -> ENEMY_ROSTERS[0];
+        };
     }
 
     private void spawnScoutPack(double px, double py, double[] spawn, int count, EnemyDifficulty difficulty) {
@@ -944,8 +1034,7 @@ public class GamePanel extends JPanel implements Runnable {
     private void collectPickup(Pickup pk) {
         switch (pk.getKind()) {
             case COIN:
-                progression.addMoney(pk.getAmount());
-                runStats.recordCoins(pk.getAmount());
+                bankCoins(pk.getAmount());
                 break;
             case HEALTH:
                 player.heal(pk.getAmount());
@@ -962,6 +1051,15 @@ public class GamePanel extends JPanel implements Runnable {
             default:
                 break;
         }
+    }
+
+    private void bankCoins(int amount) {
+        try {
+            progression.addMoney(amount);
+        } catch (UncheckedIOException ex) {
+            System.err.println(ex);
+        }
+        runStats.recordCoins(amount);
     }
 
     /** Relative closing speed (px/s) between two entities, for impact damage. */
@@ -995,6 +1093,8 @@ public class GamePanel extends JPanel implements Runnable {
     }
 
     private void draw(Graphics2D g2) {
+        if (phase == Phase.MENU) return;
+
         int vw = getWidth();
         int vh = getHeight();
 
@@ -1006,7 +1106,8 @@ public class GamePanel extends JPanel implements Runnable {
         cameraY = (int) World.wrapY(cameraY);
 
         // Background starfield
-        world.draw(g2, cameraX, cameraY, vw, vh);
+        int sectorNumber = Math.max(1, level.sectorNumber);
+        world.draw(g2, cameraX, cameraY, vw, vh, sectorNumber);
 
         // Asteroids (world hazards) render beneath enemies and the ship.
         for (Asteroid a : asteroids) {
@@ -1015,7 +1116,7 @@ public class GamePanel extends JPanel implements Runnable {
 
         // Enemies (behind the player so the ship stays on top)
         for (Enemy e : enemies) {
-            e.draw(g2, vw, vh, cameraX, cameraY);
+            e.draw(g2, vw, vh, cameraX, cameraY, sectorNumber);
         }
 
         // Projectiles
@@ -1069,8 +1170,8 @@ public class GamePanel extends JPanel implements Runnable {
 
         // Ship centre on screen (camera is centred on the player, but keep it
         // general via the same world-to-screen conversion the player uses).
-        double cx = player.getX() - cameraX;
-        double cy = player.getY() - cameraY;
+        double cx = vw / 2.0 + World.wrappedDx(cameraX + vw / 2.0, player.getX());
+        double cy = vh / 2.0 + World.wrappedDy(cameraY + vh / 2.0, player.getY());
         double heading = player.getAngle();
         final int steps = 16;
 
@@ -1082,6 +1183,9 @@ public class GamePanel extends JPanel implements Runnable {
 
             Shape coverage;
             if (halfCone >= Math.PI) {
+                double farthestX = Math.max(cx, vw - cx);
+                double farthestY = Math.max(cy, vh - cy);
+                if (range >= Math.hypot(farthestX, farthestY)) continue;
                 coverage = new Ellipse2D.Double(cx - range, cy - range, range * 2, range * 2);
             } else {
                 Path2D cone = new Path2D.Double();
@@ -1142,8 +1246,9 @@ public class GamePanel extends JPanel implements Runnable {
         // Run timer and encounter phase.
         g2.setColor(new Color(180, 180, 200));
         int secs = (int) runTime;
-        g2.drawString(String.format("TIME %d:%02d   %s", secs / 60, secs % 60,
-                PHASE_LABELS[encounterPhase()]), 16, 94);
+        String phaseLabel = level == Level.SANDBOX ? "SANDBOX"
+                : "SECTOR " + level.sectorNumber + "   " + PHASE_LABELS[encounterPhase()];
+        g2.drawString(String.format("TIME %d:%02d   %s", secs / 60, secs % 60, phaseLabel), 16, 94);
 
         // Active temporary power-ups: one coloured chip each with time remaining.
         int chipY = 116;
@@ -1159,9 +1264,11 @@ public class GamePanel extends JPanel implements Runnable {
         // Controls hint (top-right)
         g2.setColor(new Color(180, 180, 200));
         g2.setFont(new Font("Consolas", Font.PLAIN, 13));
+        String testHints = level == Level.SANDBOX ? "[K] level-up (test)"
+                : "[L] skip 30s   [K] level-up (test)";
         String[] hints = { "W/S thrust   A/D turn", "SPACE toggle auto-fire",
                 SPAWN_HINTS[0], SPAWN_HINTS[1], SPAWN_HINTS[2],
-                "[L] skip 30s   [K] level-up (test)",
+                testHints, "[Esc] main menu",
                 "enemies: " + enemies.size() + "   asteroids: " + asteroids.size() };
         int y = 24;
         for (String h : hints) {

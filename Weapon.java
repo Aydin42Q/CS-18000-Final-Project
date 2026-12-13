@@ -74,8 +74,8 @@ public abstract class Weapon {
                                              List<? extends Entity> targets);
 
     /**
-     * Scans {@code targets} and selects the nearest one within {@link #getTargetingRange()}
-     * and inside the forward lock cone. Safe across world-wrap seams.
+     * Scans targets within range and the lock cone. Higher priority wins,
+     * with distance breaking ties. Safe across world-wrap seams.
      */
     protected boolean acquireTarget(Entity shooter, List<? extends Entity> targets) {
         lockedTarget = null;
@@ -84,6 +84,7 @@ public abstract class Weapon {
         double range = getTargetingRange();
         double halfCone = Math.toRadians(coneDegrees) / 2.0;
         double bestDist = Double.MAX_VALUE;
+        int bestPriority = Integer.MIN_VALUE;
 
         for (Entity t : targets) {
             if (t == null || !t.isAlive()) continue;
@@ -97,7 +98,10 @@ public abstract class Weapon {
             double delta = normalizeAngle(toTarget - shooter.getAngle());
             if (Math.abs(delta) > halfCone) continue;
 
-            if (dist < bestDist) {
+            int priority = targetPriority(t);
+            boolean preferred = priority > bestPriority || (priority == bestPriority && dist < bestDist);
+            if (preferred && canLockOn(shooter, t)) {
+                bestPriority = priority;
                 bestDist = dist;
                 lockedTarget = t;
             }
@@ -105,6 +109,12 @@ public abstract class Weapon {
 
         return isLockedOn();
     }
+
+    /** Weapons can prioritize particular targets before comparing distance. */
+    protected int targetPriority(Entity target) { return 0; }
+
+    /** Allows weapons with a travel limit to reject targets their shots cannot reach. */
+    protected boolean canLockOn(Entity shooter, Entity target) { return true; }
 
     protected Entity getLockedTarget() { return lockedTarget; }
 

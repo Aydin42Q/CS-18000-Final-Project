@@ -25,7 +25,7 @@ public enum WeaponType {
             new Milestone("POINT-BLANK", "Deals 50% more damage within half range"),
             new Milestone("TRIPLE LOCK", "Targets up to three enemies at once")),
 
-    RAILGUN("Railgun", "Slow-firing precision bolts pierce enemies at long range",
+    RAILGUN("Railgun", "Leads high-health targets with slow, piercing shots",
             new Color(130, 180, 255), Railgun::new,
             new int[]{48, 58, 70, 84, 88, 97, 114, 134},
             new int[]{1, 1, 1, 1, 2, 2, 2, 2},

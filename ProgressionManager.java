@@ -1,8 +1,10 @@
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -67,7 +69,7 @@ public class ProgressionManager {
 
     /** The sector that is always available on a fresh save. */
     public static final String DEFAULT_SECTOR = "1";
-    /** Total number of sectors the game plans to ship (SPEC §11: 3). */
+    /** Total number of playable sectors (SPEC §11: 3). */
     public static final int SECTOR_COUNT = 3;
 
     // --- Live state ---
@@ -174,7 +176,11 @@ public class ProgressionManager {
     // --- Sector unlocks (SPEC §12) ---
 
     public boolean isSectorUnlocked(String sectorId) {
-        return unlockedSectors.contains(sectorId) || tempUnlockedSectors.contains(sectorId);
+        return isSectorPermanentlyUnlocked(sectorId) || tempUnlockedSectors.contains(sectorId);
+    }
+
+    boolean isSectorPermanentlyUnlocked(String sectorId) {
+        return unlockedSectors.contains(sectorId);
     }
 
     /**
@@ -221,11 +227,22 @@ public class ProgressionManager {
         for (String s : unlockedSectors) {
             sb.append("sector=").append(s).append('\n');
         }
+        Path target = saveFile.toAbsolutePath();
+        Path directory = target.getParent();
         try {
-            if (saveFile.getParent() != null) {
-                Files.createDirectories(saveFile.getParent());
+            Files.createDirectories(directory);
+            Path pendingSave = Files.createTempFile(directory, "progression-", ".tmp");
+            try {
+                Files.writeString(pendingSave, sb, StandardCharsets.UTF_8);
+                try {
+                    Files.move(pendingSave, target, StandardCopyOption.ATOMIC_MOVE,
+                            StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException ex) {
+                    Files.move(pendingSave, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(pendingSave);
             }
-            Files.write(saveFile, sb.toString().getBytes(StandardCharsets.UTF_8));
         } catch (IOException ex) {
             throw new UncheckedIOException("Failed to save progression", ex);
         }

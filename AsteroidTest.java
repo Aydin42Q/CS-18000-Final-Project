@@ -158,6 +158,37 @@ class AsteroidTest {
     }
 
     @Test
+    @DisplayName("Harder sectors increase coin values while preserving the rest of the loot roll")
+    void sectorBonusMultipliesCoinValues() {
+        Asteroid asteroid = new Asteroid(1500, 1500, 2.5, new Random(7));
+
+        for (int multiplier : new int[] {2, 3}) {
+            Random baseRolls = new Random(2718);
+            Random sectorRolls = new Random(2718);
+            boolean sawCoin = false;
+            for (int i = 0; i < 128; i++) {
+                Pickup base = asteroid.rollDrop(asteroid.getScale(), baseRolls);
+                Pickup bonus = asteroid.rollDrop(asteroid.getScale(), multiplier, sectorRolls);
+                if (base == null) {
+                    assertNull(bonus);
+                    continue;
+                }
+
+                assertNotNull(bonus);
+                assertEquals(base.getKind(), bonus.getKind());
+                assertEquals(base.getPower(), bonus.getPower());
+                if (base.getKind() == Pickup.Kind.COIN) {
+                    assertEquals(base.getAmount() * multiplier, bonus.getAmount());
+                    sawCoin = true;
+                } else {
+                    assertEquals(base.getAmount(), bonus.getAmount());
+                }
+            }
+            assertTrue(sawCoin);
+        }
+    }
+
+    @Test
     @DisplayName("Low difficulty caps drops to the smallest tier (1 coin / 5 HP)")
     void lowDifficultySmallTiers() {
         Random rng = new Random(31);

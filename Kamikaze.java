@@ -68,12 +68,13 @@ public class Kamikaze extends Enemy {
     }
 
     @Override
-    public void draw(Graphics2D g2, int viewWidth, int viewHeight, int cameraX, int cameraY) {
+    protected void drawForSector(Graphics2D g2, int viewWidth, int viewHeight,
+                                 int cameraX, int cameraY, HullStyle style) {
         double halfWidth = viewWidth / 2.0;
         double halfHeight = viewHeight / 2.0;
         double sx = halfWidth + World.wrappedDx(cameraX + halfWidth, x);
         double sy = halfHeight + World.wrappedDy(cameraY + halfHeight, y);
-        double margin = arming ? getBlastRadius() : radius * 1.25;
+        double margin = style.drawMargin(arming ? getBlastRadius() : radius * 1.25, radius);
         if (sx < -margin || sx > viewWidth + margin || sy < -margin || sy > viewHeight + margin) return;
 
         Graphics2D g = (Graphics2D) g2.create();
@@ -92,10 +93,7 @@ public class Kamikaze extends Enemy {
         hull.lineTo(-r * 0.52, r * 0.86);
         hull.lineTo(-r, 0);
         hull.closePath();
-        g.setColor(HULL_FILL);
-        g.fill(hull);
-        g.setColor(HULL);
-        g.draw(hull);
+        style.drawHull(g, hull, radius, HULL_FILL, HULL);
         double core = r * (arming ? 0.46 : 0.26);
         g.setColor(arming ? REACTOR : HULL);
         g.fill(new Ellipse2D.Double(-core, -core, core * 2.0, core * 2.0));

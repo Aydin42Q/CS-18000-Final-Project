@@ -140,6 +140,11 @@ public class Asteroid extends Entity {
      * @return a fresh {@link Pickup} positioned at this asteroid, or {@code null} for "nothing"
      */
     public Pickup rollDrop(double scale, Random rng) {
+        return rollDrop(scale, 1, rng);
+    }
+
+    /** Rolls a drop with the sector's bonus applied to coin values. */
+    Pickup rollDrop(double scale, int coinMultiplier, Random rng) {
         double r = rng.nextDouble();
         if (r < DROP_NOTHING) return null;
 
@@ -148,7 +153,7 @@ public class Asteroid extends Entity {
 
         if (r < DROP_COIN) {
             int tier = pickTier(rng, maxTier);
-            return Pickup.coin(x, y, COIN_TIERS[tier]);
+            return Pickup.coin(x, y, COIN_TIERS[tier] * coinMultiplier);
         } else if (r < DROP_HEALTH) {
             int tier = pickTier(rng, maxTier);
             return Pickup.health(x, y, HEALTH_TIERS[tier]);
@@ -160,6 +165,10 @@ public class Asteroid extends Entity {
     /** Convenience roll using the shared RNG. */
     public Pickup rollDrop(double scale) {
         return rollDrop(scale, GLOBAL_RNG);
+    }
+
+    Pickup rollDrop(double scale, int coinMultiplier) {
+        return rollDrop(scale, coinMultiplier, GLOBAL_RNG);
     }
 
     /**

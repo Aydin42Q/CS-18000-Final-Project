@@ -1,3 +1,9 @@
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.Shape;
+import java.awt.geom.AffineTransform;
+import java.awt.geom.Path2D;
 import java.util.List;
 
 /**
@@ -154,5 +160,88 @@ public abstract class Enemy extends Entity {
      */
     public int getXpDrop() {
         return Math.max(1, (int) Math.round(maxHealthValue / 5.0));
+    }
+
+    @Override
+    public final void draw(Graphics2D g2, int viewWidth, int viewHeight, int cameraX, int cameraY) {
+        draw(g2, viewWidth, viewHeight, cameraX, cameraY, 1);
+    }
+
+    /** Draws the enemy's hull in the sector's style while keeping its attack cues. */
+    public final void draw(Graphics2D g2, int viewWidth, int viewHeight, int cameraX, int cameraY,
+                           int sectorNumber) {
+        HullStyle style = switch (sectorNumber) {
+            case 2 -> HullStyle.VIOLET;
+            case 3 -> HullStyle.CRIMSON;
+            default -> HullStyle.STANDARD;
+        };
+        drawForSector(g2, viewWidth, viewHeight, cameraX, cameraY, style);
+    }
+
+    protected abstract void drawForSector(Graphics2D g2, int viewWidth, int viewHeight,
+                                          int cameraX, int cameraY, HullStyle style);
+
+    /** Armor and visor geometry in units of the ship's hull radius. */
+    protected enum HullStyle {
+        STANDARD(null, null, null, null),
+        VIOLET(new Color(35, 22, 62, 225), new Color(169, 110, 248),
+                pairedShape(0.35, -0.24, 0.95, -0.87, 1.15, 0.36, 0.46, 0.62),
+                pairedShape(0.12, -0.08, 0.48, -0.21, 0.42, -0.03, 0.19, 0.06)),
+        CRIMSON(new Color(54, 13, 27, 235), new Color(255, 84, 117),
+                pairedShape(0.38, -0.28, 1.12, -1.12, 0.91, -0.27, 1.35, -0.45,
+                        1.09, 0.37, 1.16, 0.72, 0.53, 0.57),
+                pairedShape(0.10, 0.13, 0.54, -0.18, 0.48, 0.07, 0.18, 0.22));
+
+        private final Color fill;
+        private final Color accent;
+        private final Shape armor;
+        private final Shape visor;
+
+        HullStyle(Color fill, Color accent, Shape armor, Shape visor) {
+            this.fill = fill;
+            this.accent = accent;
+            this.armor = armor;
+            this.visor = visor;
+        }
+
+        double drawMargin(double originalMargin, double radius) {
+            return this == STANDARD ? originalMargin : Math.max(originalMargin, radius * 1.65 + 2);
+        }
+
+        void drawHull(Graphics2D g, Shape hull, double radius, Color originalFill, Color outline) {
+            AffineTransform scale = null;
+            if (this != STANDARD) {
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                scale = AffineTransform.getScaleInstance(radius, radius);
+                Shape plates = scale.createTransformedShape(armor);
+                g.setColor(fill);
+                g.fill(plates);
+                g.setColor(accent);
+                g.draw(plates);
+            }
+
+            g.setColor(this == STANDARD ? originalFill : fill);
+            g.fill(hull);
+            g.setColor(outline);
+            g.draw(hull);
+
+            if (scale != null) {
+                g.setColor(accent);
+                g.fill(scale.createTransformedShape(visor));
+                g.setColor(outline);
+            }
+        }
+
+        private static Shape pairedShape(double... points) {
+            Path2D path = new Path2D.Double();
+            for (int side : new int[] {-1, 1}) {
+                path.moveTo(side * points[0], points[1]);
+                for (int i = 2; i < points.length; i += 2) {
+                    path.lineTo(side * points[i], points[i + 1]);
+                }
+                path.closePath();
+            }
+            return path;
+        }
     }
 }

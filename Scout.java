@@ -52,6 +52,7 @@ public class Scout extends Enemy {
 
     // --- Appearance ---
     private static final Color HULL_COLOR = new Color(255, 70, 90); // neon red
+    private static final Color HULL_FILL = new Color(255, 70, 90, 40);
     private static final Color FLAME_COLOR = new Color(255, 170, 60); // engine orange
     private static final Color WINDUP_COLOR = new Color(255, 221, 130);
 
@@ -169,7 +170,8 @@ public class Scout extends Enemy {
     }
 
     @Override
-    public void draw(Graphics2D g2, int viewWidth, int viewHeight, int cameraX, int cameraY) {
+    protected void drawForSector(Graphics2D g2, int viewWidth, int viewHeight,
+                                 int cameraX, int cameraY, HullStyle style) {
         // Draw across wrap seams so it stays visible near world edges.
         for (int ox = -1; ox <= 1; ox++) {
             for (int oy = -1; oy <= 1; oy++) {
@@ -178,13 +180,13 @@ public class Scout extends Enemy {
                 double margin = radius * 2.5;
                 if (sx >= -margin && sx < viewWidth + margin
                         && sy >= -margin && sy < viewHeight + margin) {
-                    drawShape(g2, sx, sy);
+                    drawShape(g2, sx, sy, style);
                 }
             }
         }
     }
 
-    private void drawShape(Graphics2D g2, int screenX, int screenY) {
+    private void drawShape(Graphics2D g2, int screenX, int screenY, HullStyle style) {
         Graphics2D g = (Graphics2D) g2.create();
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g.translate(screenX, screenY);
@@ -219,11 +221,8 @@ public class Scout extends Enemy {
         }
 
         // Neon hull outline + faint fill.
-        g.setColor(new Color(HULL_COLOR.getRed(), HULL_COLOR.getGreen(), HULL_COLOR.getBlue(), 40));
-        g.fill(hull);
-        g.setColor(maneuver == Maneuver.WINDUP ? WINDUP_COLOR : HULL_COLOR);
         g.setStroke(new BasicStroke(2f));
-        g.draw(hull);
+        style.drawHull(g, hull, radius, HULL_FILL, maneuver == Maneuver.WINDUP ? WINDUP_COLOR : HULL_COLOR);
 
         if (maneuver == Maneuver.WINDUP) {
             double progress = 1.0 - maneuverTimer / windupTime;

@@ -4,6 +4,11 @@ record EnemyDifficulty(double health, double damage, double speed, double size) 
         return new EnemyDifficulty(scale, scale, scale, scale);
     }
 
+    EnemyDifficulty scaledBy(EnemyDifficulty multipliers) {
+        return new EnemyDifficulty(health * multipliers.health, damage * multipliers.damage,
+                speed * multipliers.speed, size * multipliers.size);
+    }
+
     static EnemyDifficulty atTime(double seconds) {
         double minutes = Math.max(0, seconds) / 60.0;
         double regularMinutes = Math.min(minutes, RunStats.VICTORY_TIME / 60.0);

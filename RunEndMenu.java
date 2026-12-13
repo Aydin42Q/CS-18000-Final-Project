@@ -82,7 +82,11 @@ public class RunEndMenu {
 
     /** Survived 3 minutes: continue into endless, or end the run. */
     public static RunEndMenu victory() {
-        return new RunEndMenu("SECTOR CLEARED", "Continue endlessly, or end the run", NEON_GOLD,
+        return victory("Continue endlessly, or end the run");
+    }
+
+    static RunEndMenu victory(String subtitle) {
+        return new RunEndMenu("SECTOR CLEARED", subtitle, NEON_GOLD,
                 List.of(btn("ENDLESS", Action.CONTINUE_ENDLESS),
                         btn("MAIN MENU", Action.MAIN_MENU),
                         btn("QUIT", Action.QUIT)));

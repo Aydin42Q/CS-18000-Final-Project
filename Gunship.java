@@ -109,12 +109,13 @@ public class Gunship extends Enemy {
     }
 
     @Override
-    public void draw(Graphics2D g2, int viewWidth, int viewHeight, int cameraX, int cameraY) {
+    protected void drawForSector(Graphics2D g2, int viewWidth, int viewHeight,
+                                 int cameraX, int cameraY, HullStyle style) {
         double halfWidth = viewWidth / 2.0;
         double halfHeight = viewHeight / 2.0;
         double screenX = halfWidth + World.wrappedDx(cameraX + halfWidth, x);
         double screenY = halfHeight + World.wrappedDy(cameraY + halfHeight, y);
-        double padding = radius * 1.45;
+        double padding = style.drawMargin(radius * 1.45, radius);
         if (screenX < -padding || screenX > viewWidth + padding
                 || screenY < -padding || screenY > viewHeight + padding) return;
 
@@ -134,10 +135,7 @@ public class Gunship extends Enemy {
         hull.lineTo(-radius, radius * 0.08);
         hull.lineTo(-radius * 0.43, -radius * 0.20);
         hull.closePath();
-        g.setColor(FILL);
-        g.fill(hull);
-        g.setColor(HULL);
-        g.draw(hull);
+        style.drawHull(g, hull, radius, FILL, HULL);
 
         Rectangle2D engine = new Rectangle2D.Double(-radius * 0.77, radius * 0.38,
                 radius * 0.27, radius * 0.22);

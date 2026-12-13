@@ -117,7 +117,8 @@ public class Annihilator extends Enemy {
     }
 
     @Override
-    public void draw(Graphics2D g2, int viewWidth, int viewHeight, int cameraX, int cameraY) {
+    protected void drawForSector(Graphics2D g2, int viewWidth, int viewHeight,
+                                 int cameraX, int cameraY, HullStyle style) {
         double halfWidth = viewWidth / 2.0;
         double halfHeight = viewHeight / 2.0;
         double screenX = halfWidth + World.wrappedDx(cameraX + halfWidth, x);
@@ -126,7 +127,7 @@ public class Annihilator extends Enemy {
         // Draw the lane even when its source is just outside the viewport.
         if (phase != Phase.APPROACH) drawBeam(g2, screenX, screenY);
 
-        double padding = radius * 1.35;
+        double padding = style.drawMargin(radius * 1.35, radius);
         if (screenX < -padding || screenX > viewWidth + padding
                 || screenY < -padding || screenY > viewHeight + padding) return;
 
@@ -148,10 +149,7 @@ public class Annihilator extends Enemy {
         hull.lineTo(-radius * 0.53, radius * 0.73);
         hull.lineTo(-radius, radius * 0.22);
         hull.closePath();
-        g.setColor(FILL);
-        g.fill(hull);
-        g.setColor(HULL);
-        g.draw(hull);
+        style.drawHull(g, hull, radius, FILL, HULL);
 
         double progress = switch (phase) {
             case APPROACH -> 0.0;

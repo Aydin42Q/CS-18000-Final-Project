@@ -1,4 +1,5 @@
 import java.awt.*;
+import java.awt.image.BufferedImage;
 import java.util.Random;
 
 /**
@@ -12,6 +13,11 @@ public class World {
 
     // Number of stars in the background
     private static final int NUM_STARS = 300;
+    private static final Color SPACE = new Color(5, 5, 20);
+    private static final BufferedImage VIOLET_NEBULA = nebula(new Color(9, 6, 24),
+            new Color(69, 31, 121, 125), new Color(32, 38, 100, 105));
+    private static final BufferedImage CRIMSON_NEBULA = nebula(new Color(18, 4, 12),
+            new Color(132, 27, 50, 130), new Color(79, 17, 54, 110));
 
     // Star positions and brightness
     private final int[] starX;
@@ -124,9 +130,23 @@ public class World {
      * Draws the starfield background, offset by camera position with wrapping.
      */
     public void draw(Graphics2D g2, int cameraX, int cameraY, int viewWidth, int viewHeight) {
-        // Fill background
-        g2.setColor(new Color(5, 5, 20));
-        g2.fillRect(0, 0, viewWidth, viewHeight);
+        draw(g2, cameraX, cameraY, viewWidth, viewHeight, 1);
+    }
+
+    /** Draws a sector's nebula and wrapped starfield. */
+    public void draw(Graphics2D g2, int cameraX, int cameraY, int viewWidth, int viewHeight,
+                     int sectorNumber) {
+        BufferedImage backdrop = switch (sectorNumber) {
+            case 2 -> VIOLET_NEBULA;
+            case 3 -> CRIMSON_NEBULA;
+            default -> null;
+        };
+        if (backdrop == null) {
+            g2.setColor(SPACE);
+            g2.fillRect(0, 0, viewWidth, viewHeight);
+        } else {
+            g2.drawImage(backdrop, 0, 0, viewWidth, viewHeight, null);
+        }
 
         // Draw stars with parallax-like wrapping
         for (int i = 0; i < NUM_STARS; i++) {
@@ -139,9 +159,33 @@ public class World {
             // Only draw if visible on screen
             if (sx >= 0 && sx < viewWidth && sy >= 0 && sy < viewHeight) {
                 int b = starBrightness[i];
-                g2.setColor(new Color(b, b, Math.min(255, b + 40)));
-                g2.fillRect(sx, sy, 2, 2);
+                g2.setColor(switch (sectorNumber) {
+                    case 2 -> new Color(b * 4 / 5, b * 2 / 3, b);
+                    case 3 -> new Color(b, b / 2, b / 2);
+                    default -> new Color(b, b, Math.min(255, b + 40));
+                });
+                int size = sectorNumber == 3 && b < 210 ? 1 : 2;
+                g2.fillRect(sx, sy, size, size);
             }
         }
+    }
+
+    /** Caches smooth, low-contrast clouds so the draw loop only scales an image. */
+    private static BufferedImage nebula(Color space, Color primary, Color secondary) {
+        BufferedImage image = new BufferedImage(500, 350, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = image.createGraphics();
+        g.setColor(space);
+        g.fillRect(0, 0, image.getWidth(), image.getHeight());
+        paintCloud(g, image, 350, 235, 250, primary);
+        paintCloud(g, image, 120, 135, 190, secondary);
+        g.dispose();
+        return image;
+    }
+
+    private static void paintCloud(Graphics2D g, BufferedImage image, float x, float y,
+                                   float radius, Color glow) {
+        Color edge = new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), 0);
+        g.setPaint(new RadialGradientPaint(x, y, radius, new float[] {0, 1}, new Color[] {glow, edge}));
+        g.fillRect(0, 0, image.getWidth(), image.getHeight());
     }
 }

@@ -5,14 +5,15 @@ import java.awt.geom.Line2D;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Long-range precision weapon that rewards lining up targets for a heavy piercing shot. */
+/** Long-range precision weapon that favors high-health targets with heavy piercing shots. */
 public class Railgun extends Weapon {
+    private static final double COOLDOWN = 2.5;
     private static final double BOLT_SPEED = 1370.0;
     private static final double BOLT_LIFETIME = 0.92;
     private static final double RAIL_SPACING = 16.0;
 
     public Railgun() {
-        super(WeaponType.RAILGUN, 1.75, 895.0, 12.0);
+        super(WeaponType.RAILGUN, COOLDOWN, 895.0, 360.0);
     }
 
     @Override
@@ -36,30 +37,44 @@ public class Railgun extends Weapon {
     @Override
     public boolean isPiercing() { return true; }
 
+    @Override
+    protected int targetPriority(Entity target) { return target.getHealth(); }
+
+    @Override
+    protected boolean canLockOn(Entity shooter, Entity target) {
+        return interceptTime(shooter, target) < BOLT_LIFETIME;
+    }
+
     private double[] aimRail(Entity shooter) {
         Entity target = getLockedTarget();
         if (target == null) return getLockedDirection(shooter);
 
+        double time = interceptTime(shooter, target);
+        double offsetX = World.wrappedDx(shooter.getNoseX(), target.getX())
+                + (target.getVx() - shooter.getVx()) * time;
+        double offsetY = World.wrappedDy(shooter.getNoseY(), target.getY())
+                + (target.getVy() - shooter.getVy()) * time;
+        double distance = Math.hypot(offsetX, offsetY);
+        if (distance <= 1e-6) return getLockedDirection(shooter);
+        return new double[]{offsetX / distance, offsetY / distance};
+    }
+
+    private static double interceptTime(Entity shooter, Entity target) {
         double dx = World.wrappedDx(shooter.getNoseX(), target.getX());
         double dy = World.wrappedDy(shooter.getNoseY(), target.getY());
+        double distanceSquared = dx * dx + dy * dy;
+        if (distanceSquared == 0) return 0;
+
         double relativeVx = target.getVx() - shooter.getVx();
         double relativeVy = target.getVy() - shooter.getVy();
-        double distanceSquared = dx * dx + dy * dy;
         double speedDifference = relativeVx * relativeVx + relativeVy * relativeVy
                 - BOLT_SPEED * BOLT_SPEED;
         double closingTerm = dx * relativeVx + dy * relativeVy;
         // Solve for when the rail can reach a moving target after inheriting ship velocity.
         double discriminant = closingTerm * closingTerm - speedDifference * distanceSquared;
-        if (discriminant < 0) return getLockedDirection(shooter);
+        if (discriminant < 0) return Double.POSITIVE_INFINITY;
         double divisor = Math.sqrt(discriminant) - closingTerm;
-        if (divisor <= 0) return getLockedDirection(shooter);
-
-        double time = Math.min(BOLT_LIFETIME, distanceSquared / divisor);
-        double offsetX = dx + relativeVx * time;
-        double offsetY = dy + relativeVy * time;
-        double distance = Math.hypot(offsetX, offsetY);
-        if (distance <= 1e-6) return getLockedDirection(shooter);
-        return new double[]{offsetX / distance, offsetY / distance};
+        return divisor > 0 ? distanceSquared / divisor : Double.POSITIVE_INFINITY;
     }
 
     private static final class RailBolt extends Projectile {

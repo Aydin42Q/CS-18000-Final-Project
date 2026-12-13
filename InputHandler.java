@@ -85,6 +85,16 @@ public class InputHandler implements KeyListener {
         numberKeys.clear();
     }
 
+    void reset() {
+        up = down = left = right = false;
+        autoFire = true;
+        heldNumberKeys.clear();
+        clearNumberKeys();
+        timeSkipRequested = false;
+        levelTestRequested = false;
+        rerollRequested = false;
+    }
+
     /**
      * Returns true (once) if a timer skip was requested since the last call,
      * clearing the flag. Used by the GamePanel's test feature.

@@ -131,7 +131,8 @@ public class Interceptor extends Enemy {
     }
 
     @Override
-    public void draw(Graphics2D g2, int viewWidth, int viewHeight, int cameraX, int cameraY) {
+    protected void drawForSector(Graphics2D g2, int viewWidth, int viewHeight,
+                                 int cameraX, int cameraY, HullStyle style) {
         if (!isAlive()) return;
         double halfWidth = viewWidth / 2.0;
         double halfHeight = viewHeight / 2.0;
@@ -163,11 +164,8 @@ public class Interceptor extends Enemy {
         hull.lineTo(-r * 0.35, r * 0.32);
         hull.lineTo(-r * 0.93, r * 0.72);
         hull.closePath();
-        g.setColor(HULL_FILL);
-        g.fill(hull);
         g.setStroke(OUTLINE);
-        g.setColor(HULL);
-        g.draw(hull);
+        style.drawHull(g, hull, radius, HULL_FILL, HULL);
         if (maneuver == Maneuver.APPROACH || maneuver == Maneuver.CHARGE) {
             double length = maneuver == Maneuver.CHARGE ? r * 2.65 : r * 1.05;
             g.setColor(THRUST);
