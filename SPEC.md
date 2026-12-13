@@ -42,7 +42,7 @@ Player / Enemy	Only player takes damage
 
 
 ## 7. Weapons
-Maximum equipped weapons	6
+Maximum equipped weapons	4
 Maximum weapon rank	8
 Firing behavior	Independent automatic firing
 Targeting	Predominantly forward-facing
@@ -54,9 +54,9 @@ Upgrade types	Individual and global
 
 Weapon	General behavior
 Pulse Cannon	Standard forward projectiles
-Scatter Cannon	Forward spread
-Railgun	Piercing projectiles
-Photon Beam Continuous piercing beam
+Point Defense   Short range omnidirectionally targeting beam
+Railgun	        Piercing projectiles
+Photon Beam Continuous piercing beam with a cooldown between bursts
 Missile Battery	Homing projectiles
 Orbital Drones	Rotating defensive weapons
 Mine Layer	Drops hazards behind player

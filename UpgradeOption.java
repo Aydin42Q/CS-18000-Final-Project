@@ -60,14 +60,14 @@ public final class UpgradeOption {
     /** Acquire a new weapon of {@code type}. */
     public static UpgradeOption newWeapon(WeaponType type) {
         return new UpgradeOption(Category.NEW_WEAPON, type.displayName,
-                "Acquire a brand-new weapon", "NEW WEAPON", type.color,
+                type.description, "NEW WEAPON", type.color,
                 type, null, 0, 0, 0);
     }
 
     /** Upgrade an owned {@code type} to {@code toRank}. Milestone ranks advertise their qualitative change. */
     public static UpgradeOption weaponUpgrade(WeaponType type, int toRank) {
-        boolean milestone = type.isMilestone(toRank);
-        String tag = milestone ? "MILESTONE" : "RANK UP";
+        String milestone = type.milestone(toRank);
+        String tag = milestone == null ? "RANK UP" : milestone;
         String desc = type.upgradeBlurb(toRank);
         return new UpgradeOption(Category.WEAPON_UPGRADE,
                 type.displayName + "  Lv." + toRank, desc, tag, type.color,

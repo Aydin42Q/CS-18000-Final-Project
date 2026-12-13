@@ -44,19 +44,17 @@ public class PulseCannon extends Weapon {
     @Override
     public List<Projectile> update(double dt, boolean firing, Entity shooter,
                                    List<? extends Entity> targets) {
-        List<Projectile> spawned = new ArrayList<>();
-
         // Re-evaluate lock-on every tick so the marker/aim track the nearest enemy.
         acquireTarget(shooter, targets);
+        if (!canFire(dt, firing)) return List.of();
 
-        tickCooldown(dt);
-
-        if (firing && isReady()) {
-            emitVolley(shooter, spawned);
-            cooldownTimer = effectiveCooldown(); // respects cadence rank + rapid-fire power-up
-        }
+        List<Projectile> spawned = new ArrayList<>(getProjectilesPerShot());
+        emitVolley(shooter, spawned);
         return spawned;
     }
+
+    @Override
+    public boolean isPiercing() { return rank >= 5; }
 
     /**
      * Spawns this weapon's current volley (one to six bolts) from the shooter's nose.
@@ -66,18 +64,12 @@ public class PulseCannon extends Weapon {
     private void emitVolley(Entity shooter, List<Projectile> out) {
         double[] base = getLockedDirection(shooter);
         int count = getProjectilesPerShot();
-        double spreadRad = Math.toRadians(getSpreadDegrees());
         boolean pierce = isPiercing();
         String name = getName();
         int dmg = getDamage();
 
         for (int i = 0; i < count; i++) {
-            double[] dir = base;
-            if (count > 1) {
-                // Evenly fan bolts from -spread/2 .. +spread/2 about the base direction.
-                double t = (i / (double) (count - 1)) - 0.5; // -0.5..0.5
-                dir = rotateDir(base[0], base[1], t * spreadRad);
-            }
+            double[] dir = getVolleyDirection(base, i);
             out.add(new Projectile(
                     shooter.getNoseX(), shooter.getNoseY(),
                     dir[0], dir[1],

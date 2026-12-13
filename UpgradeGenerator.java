@@ -19,7 +19,7 @@ import java.util.Random;
  *       randomized {@link StatType} offers. Fewer weapon cards appear when fewer
  *       options exist — but stat offers always fill the remaining slots, because
  *       stats are an effectively infinite, escalating pool.</li>
- *   <li>When there are <b>no</b> weapon options at all (everything owned and maxed),
+ *   <li>When all slots are filled with max-rank weapons,
  *       the weapon slot is taken by a single {@link UpgradeOption.Category#CONSOLATION}
  *       "Supplies" card (25 coins and 25 HP, SPEC §10 "Exhausted upgrade pool") and the
  *       other two slots are still filled with randomized stat offers.</li>
@@ -96,7 +96,7 @@ public class UpgradeGenerator {
     private List<UpgradeOption> collectWeaponOptions(WeaponLoadout loadout) {
         List<UpgradeOption> out = new ArrayList<>();
 
-        // New weapons: implemented, not owned, and a slot is free.
+        // New weapons can be offered until the loadout is full.
         if (loadout.hasSlot()) {
             for (WeaponType t : WeaponType.values()) {
                 if (t.implemented() && !loadout.has(t)) {

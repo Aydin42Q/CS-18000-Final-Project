@@ -1,6 +1,7 @@
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
 import java.util.ArrayList;
 import java.util.List;
@@ -24,9 +25,10 @@ public class GamePanel extends JPanel implements Runnable {
     private final World world;
     private final Player player;
     private final InputHandler input;
-    /** All equipped weapons, driven on independent cooldowns (SPEC §7 up to 6). */
+    /** All equipped weapons, driven on independent cooldowns (SPEC §7). */
     private final WeaponLoadout loadout = new WeaponLoadout();
     private final List<Projectile> projectiles = new ArrayList<>();
+    private final List<BlastFlash> blastFlashes = new ArrayList<>();
     private final List<Enemy> enemies = new ArrayList<>();
     private final List<Asteroid> asteroids = new ArrayList<>();
     private final List<Pickup> pickups = new ArrayList<>();
@@ -108,7 +110,7 @@ public class GamePanel extends JPanel implements Runnable {
         world = new World();
         player = new Player(World.WORLD_WIDTH / 2.0, World.WORLD_HEIGHT / 2.0);
         input = new InputHandler();
-        // Starting weapon: the Pulse Cannon (SPEC §7). The loadout scales to 6.
+        // Starting weapon for a new run.
         loadout.add(WeaponType.PULSE_CANNON);
 
         addKeyListener(input);
@@ -227,6 +229,7 @@ public class GamePanel extends JPanel implements Runnable {
             runTime = 0.0;
             asteroidSpawnTimer = ASTEROID_SPAWN_INTERVAL;
             projectiles.clear();
+            blastFlashes.clear();
             enemies.clear();
             pickups.clear();
             asteroids.clear();
@@ -329,15 +332,15 @@ public class GamePanel extends JPanel implements Runnable {
 
         // Update projectiles, remove dead ones
         for (int i = projectiles.size() - 1; i >= 0; i--) {
-            projectiles.get(i).update(dt);
-            if (!projectiles.get(i).isAlive()) {
-                projectiles.remove(i);
-            }
+            Projectile projectile = projectiles.get(i);
+            if (projectile.isAlive()) projectile.update(dt, enemies);
+            if (!projectile.isAlive()) projectiles.remove(i);
         }
+        blastFlashes.removeIf(flash -> flash.advance(dt));
 
-        // Collisions, ordered so projectiles are consumed before entity sweeps.
-        handleProjectileEnemyCollisions();
-        handleProjectileAsteroidCollisions();
+        // Resolve weapon hits before physical collisions and remove destroyed entities afterward.
+        handleProjectileCollisions(enemies, asteroids);
+        handleProjectileCollisions(asteroids, List.of());
         handleEnemyEnemyCollisions();
         handleAsteroidAsteroidCollisions();
         handlePlayerEnemyCollisions();
@@ -518,27 +521,93 @@ public class GamePanel extends JPanel implements Runnable {
         enemies.add(new Scout(sp[0], sp[1], 1.0));
     }
 
-    /** Projectiles damage enemies they hit, and are consumed on impact. */
-    private void handleProjectileEnemyCollisions() {
+    private void handleProjectileCollisions(List<? extends Entity> targets, List<Asteroid> blockers) {
         for (Projectile p : projectiles) {
             if (!p.isAlive()) continue;
-            for (Enemy e : enemies) {
-                if (!e.isAlive()) continue;
-                // A piercing bolt (the rank-5 milestone) may only strike each enemy
-                // once, but keeps travelling through the rest of the swarm instead of
-                // dying on its first hit like a normal bolt.
-                if (!p.collides(e) || p.hasStruck(e)) continue;
-                e.takeDamage(p.getDamage());
-                // Attribute this hit's damage to the firing weapon so the
-                // death screen can show a per-weapon breakdown (SPEC §3 / §7).
-                runStats.recordDamage(p.getWeaponName(), p.getDamage());
-                if (p.isPiercing()) {
-                    p.markStruck(e);
+            Asteroid blockingAsteroid = p.limitSweepAtAsteroid(blockers);
+            for (Entity target : targets) {
+                if (!target.isAlive() || p.hasStruck(target) || !p.collides(target)) continue;
+                damageWithProjectile(p, target);
+
+                double blastRadius = p.getBlastRadius();
+                if (blastRadius > 0) {
+                    damageInBlast(p, target, blastRadius, enemies);
+                    damageInBlast(p, target, blastRadius, asteroids);
+                    blastFlashes.add(new BlastFlash(p.getX(), p.getY(), blastRadius, p.getColor()));
+                    p.despawn();
+                    break;
+                }
+                if (p.isPiercing() && (!(target instanceof Asteroid) || p.piercesAsteroids())) {
+                    p.markStruck(target);
                 } else {
                     p.despawn();
                     break;
                 }
             }
+            if (blockingAsteroid != null && p.isAlive()) {
+                damageWithProjectile(p, blockingAsteroid);
+                p.despawn();
+            }
+        }
+    }
+
+    private void damageWithProjectile(Projectile projectile, Entity target) {
+        int damage = projectile.getDamage();
+        target.takeDamage(damage);
+        runStats.recordDamage(projectile.getWeaponName(), damage);
+    }
+
+    private void damageInBlast(Projectile projectile, Entity impactTarget, double radius,
+                               List<? extends Entity> targets) {
+        for (Entity target : targets) {
+            if (target == impactTarget || !target.isAlive()) continue;
+            double dx = World.wrappedDx(projectile.getX(), target.getX());
+            double dy = World.wrappedDy(projectile.getY(), target.getY());
+            double reach = radius + target.getRadius();
+            if (dx * dx + dy * dy <= reach * reach) damageWithProjectile(projectile, target);
+        }
+    }
+
+    private static final class BlastFlash {
+        private static final double LIFETIME = 0.24;
+        private static final Stroke OUTLINE = new BasicStroke(2f);
+
+        private final double x;
+        private final double y;
+        private final double radius;
+        private final Color color;
+        private double elapsed;
+
+        private BlastFlash(double x, double y, double radius, Color color) {
+            this.x = x;
+            this.y = y;
+            this.radius = radius;
+            this.color = color;
+        }
+
+        private boolean advance(double dt) {
+            elapsed += dt;
+            return elapsed >= LIFETIME;
+        }
+
+        private void draw(Graphics2D g2, int width, int height, int cameraX, int cameraY) {
+            double halfWidth = width / 2.0;
+            double halfHeight = height / 2.0;
+            double sx = halfWidth + World.wrappedDx(cameraX + halfWidth, x);
+            double sy = halfHeight + World.wrappedDy(cameraY + halfHeight, y);
+            if (sx < -radius || sx > width + radius || sy < -radius || sy > height + radius) return;
+
+            double progress = elapsed / LIFETIME;
+            double size = radius * (0.45 + 0.55 * progress);
+            Ellipse2D ring = new Ellipse2D.Double(sx - size, sy - size, size * 2, size * 2);
+            Graphics2D flash = (Graphics2D) g2.create();
+            int red = color.getRed(), green = color.getGreen(), blue = color.getBlue();
+            flash.setColor(new Color(red, green, blue, (int) (45 * (1 - progress))));
+            flash.fill(ring);
+            flash.setStroke(OUTLINE);
+            flash.setColor(new Color(red, green, blue, (int) (210 * (1 - progress))));
+            flash.draw(ring);
+            flash.dispose();
         }
     }
 
@@ -636,22 +705,6 @@ public class GamePanel extends JPanel implements Runnable {
         double[] sp = World.spawnJustOffscreen(player.getX(), player.getY(),
                 VIEW_WIDTH, VIEW_HEIGHT, SPAWN_MARGIN);
         asteroids.add(new Asteroid(sp[0], sp[1], currentDifficultyScale()));
-    }
-
-    /** Player projectiles damage asteroids and are consumed on impact (SPEC §6). */
-    private void handleProjectileAsteroidCollisions() {
-        for (Projectile p : projectiles) {
-            if (!p.isAlive()) continue;
-            for (Asteroid a : asteroids) {
-                if (!a.isAlive()) continue;
-                if (p.collides(a)) {
-                    a.takeDamage(p.getDamage());
-                    runStats.recordDamage(p.getWeaponName(), p.getDamage());
-                    p.despawn();
-                    break;
-                }
-            }
-        }
     }
 
     /** Asteroid/asteroid contact bounces them apart without damage (SPEC §6). */
@@ -813,8 +866,9 @@ public class GamePanel extends JPanel implements Runnable {
 
         // Projectiles
         for (Projectile p : projectiles) {
-            p.draw(g2, vw, vh, cameraX, cameraY);
+            if (p.isAlive()) p.draw(g2, vw, vh, cameraX, cameraY);
         }
+        for (BlastFlash flash : blastFlashes) flash.draw(g2, vw, vh, cameraX, cameraY);
 
         // Pickups (drawn bright so drops read as rewards) with a blink-out when fading.
         for (Pickup pk : pickups) {
@@ -822,7 +876,7 @@ public class GamePanel extends JPanel implements Runnable {
             if (!blink) pk.draw(g2, vw, vh, cameraX, cameraY);
         }
 
-        // Faint targeting-range cone when the Pulse Cannon is not locked on.
+        // Targeting areas for weapons that acquire a lock.
         drawTargetingMarker(g2, vw, vh, cameraX, cameraY);
 
         // Player (camera is centered on it, so it draws at screen center)
@@ -851,20 +905,9 @@ public class GamePanel extends JPanel implements Runnable {
     }
 
     /**
-     * Draws a faint forward targeting cone for the Pulse Cannon at the ship's
-     * screen position when the weapon is NOT currently locked on, hinting at its
-     * lock range/angle. The cone origin is the ship centre, axis = ship heading,
-     * width = weapon cone, length = weapon targeting range (both upgrade-aware).
+     * Draws the current coverage of weapons searching for a lock.
      */
     private void drawTargetingMarker(Graphics2D g2, int vw, int vh, int cameraX, int cameraY) {
-        // Each equipped weapon has its own lock cone (its own range + width, growing
-        // with rank). With multiple weapons we draw all of them as overlapping,
-        // faintly-tinted cones so the player can read each weapon's current reach at
-        // a glance. A weapon that is already locked on hides its cone (it's firing at
-        // a target rather than searching), so only the still-searching cones show.
-        java.util.List<Weapon> ws = loadout.weapons();
-        if (ws.isEmpty()) return;
-
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 
         // Ship centre on screen (camera is centred on the player, but keep it
@@ -874,29 +917,33 @@ public class GamePanel extends JPanel implements Runnable {
         double heading = player.getAngle();
         final int steps = 16;
 
-        for (Weapon w : ws) {
-            if (w.isLockedOn()) continue;     // this weapon is engaged; hide its search cone
-            double range = w.getTargetingRange();
+        for (Weapon w : loadout.weapons()) {
             double halfCone = w.getTargetingHalfCone();
+            if (w.isLockedOn() || halfCone <= 0) continue;
+            double range = w.getTargetingRange();
             Color tint = w.getType().color;
 
-            Path2D cone = new Path2D.Double();
-            cone.moveTo(cx, cy);
-            // Sweep the arc edge across the cone, from -halfCone to +halfCone about heading.
-            for (int i = 0; i <= steps; i++) {
-                double phi = -halfCone + (2.0 * halfCone) * (i / (double) steps);
-                double sx = cx + Math.sin(heading + phi) * range;
-                double sy = cy - Math.cos(heading + phi) * range;
-                cone.lineTo(sx, sy);
+            Shape coverage;
+            if (halfCone >= Math.PI) {
+                coverage = new Ellipse2D.Double(cx - range, cy - range, range * 2, range * 2);
+            } else {
+                Path2D cone = new Path2D.Double();
+                cone.moveTo(cx, cy);
+                for (int i = 0; i <= steps; i++) {
+                    double phi = -halfCone + (2.0 * halfCone) * i / steps;
+                    double sx = cx + Math.sin(heading + phi) * range;
+                    double sy = cy - Math.cos(heading + phi) * range;
+                    cone.lineTo(sx, sy);
+                }
+                cone.closePath();
+                coverage = cone;
             }
-            cone.closePath();
 
-            // Overlapping translucent fills + outlines, coloured per weapon type.
             g2.setColor(new Color(tint.getRed(), tint.getGreen(), tint.getBlue(), 14));
-            g2.fill(cone);
+            g2.fill(coverage);
             g2.setColor(new Color(tint.getRed(), tint.getGreen(), tint.getBlue(), 55));
             g2.setStroke(new BasicStroke(1f));
-            g2.draw(cone);
+            g2.draw(coverage);
         }
     }
 

@@ -1,7 +1,7 @@
 import java.util.List;
 
 /**
- * Abstract superclass for all weapons (Pulse Cannon and any future weapon).
+ * Abstract superclass for all weapons.
  * It owns the shared timing/cooldown model, the rank-driven stat model, and a
  * generic lock-on targeting model so that every weapon fires on an independent
  * cooldown and emits {@link Projectile}s from an {@link Entity} shooter.
@@ -10,9 +10,7 @@ import java.util.List;
  * toward {@link WeaponType#MAX_RANK}. All rank statistics are read from the weapon's
  * static {@link WeaponType} table, so upgrades are deterministic and consistent
  * (unlike randomized stat offers). Milestone ranks (3/5/8) additionally change the
- * qualitative firing model — more projectiles, piercing — which concrete subclasses
- * implement by consulting {@link #getProjectilesPerShot()}, {@link #getSpreadDegrees()}
- * and {@link #isPiercing()}.
+ * firing model. Each concrete subclass implements its weapon's milestones.
  *
  * <p><b>Global scaling:</b> run stat upgrades such as {@code GLOBAL_DAMAGE} are pushed
  * in via {@link #setDamageMultiplier(double)} each tick, layered on top of the rank
@@ -21,8 +19,8 @@ import java.util.List;
  * <p>Targeting: each weapon defines a targeting {@code range} and a forward
  * {@code coneDegrees} window. On every tick the weapon scans the candidate targets
  * (enemies) and, when one sits inside that cone and within range, it "locks on" and
- * the subclass fires toward the locked target instead of straight ahead. Concrete
- * subclasses call {@link #acquireTarget(Entity, List)} from their {@link #update}.
+ * the subclass fires toward the locked target. Forward-facing weapons call
+ * {@link #acquireTarget(Entity, List)} from their {@link #update}.
  */
 public abstract class Weapon {
 
@@ -50,10 +48,7 @@ public abstract class Weapon {
      */
     protected double damageMultiplier = 1.0;
 
-    // --- Targeting / lock-on (mutable so range stays upgrade-aware) ---
-    protected boolean lockedOn = false;    // true when a target currently sits in the cone
-    protected double lockedX;              // world position of the locked target
-    protected double lockedY;
+    private Entity lockedTarget;
 
     /**
      * @param type              the weapon's static catalogue entry
@@ -71,8 +66,7 @@ public abstract class Weapon {
 
     /**
      * Ticks the cooldown and, when firing is requested and the weapon is ready,
-     * spawns new projectiles from the given shooter. Implementations should first
-     * run {@link #acquireTarget(Entity, List)} to refresh the lock state.
+     * produces new projectiles or effects for the given shooter.
      *
      * @return the newly spawned projectiles (a burst may be several)
      */
@@ -84,13 +78,12 @@ public abstract class Weapon {
      * and inside the forward lock cone. Safe across world-wrap seams.
      */
     protected boolean acquireTarget(Entity shooter, List<? extends Entity> targets) {
-        lockedOn = false;
+        lockedTarget = null;
         if (targets == null || targets.isEmpty()) return false;
 
         double range = getTargetingRange();
         double halfCone = Math.toRadians(coneDegrees) / 2.0;
         double bestDist = Double.MAX_VALUE;
-        Entity best = null;
 
         for (Entity t : targets) {
             if (t == null || !t.isAlive()) continue;
@@ -106,26 +99,23 @@ public abstract class Weapon {
 
             if (dist < bestDist) {
                 bestDist = dist;
-                best = t;
+                lockedTarget = t;
             }
         }
 
-        if (best != null) {
-            lockedOn = true;
-            lockedX = best.getX();
-            lockedY = best.getY();
-        }
-        return lockedOn;
+        return isLockedOn();
     }
+
+    protected Entity getLockedTarget() { return lockedTarget; }
 
     /**
      * Unit firing direction for the shooter: toward the locked target when
      * {@link #isLockedOn()}, otherwise straight along the shooter heading.
      */
     protected double[] getLockedDirection(Entity shooter) {
-        if (lockedOn) {
-            double dx = World.wrappedDx(shooter.getX(), lockedX);
-            double dy = World.wrappedDy(shooter.getY(), lockedY);
+        if (lockedTarget != null) {
+            double dx = World.wrappedDx(shooter.getX(), lockedTarget.getX());
+            double dy = World.wrappedDy(shooter.getY(), lockedTarget.getY());
             double len = Math.hypot(dx, dy);
             if (len > 1e-6) return new double[]{dx / len, dy / len};
         }
@@ -138,8 +128,16 @@ public abstract class Weapon {
         return new double[]{dx * c - dy * s, dx * s + dy * c};
     }
 
+    /** A direction in the current rank's symmetric volley, indexed from left to right. */
+    protected double[] getVolleyDirection(double[] center, int index) {
+        int count = getProjectilesPerShot();
+        if (count == 1) return center;
+        double offset = index / (double) (count - 1) - 0.5;
+        return rotateDir(center[0], center[1], offset * Math.toRadians(getSpreadDegrees()));
+    }
+
     /** Wraps an angle difference (radians) into [-PI, PI]. */
-    private static double normalizeAngle(double a) {
+    protected static double normalizeAngle(double a) {
         a = (a + Math.PI) % (2 * Math.PI);
         if (a < 0) a += 2 * Math.PI;
         return a - Math.PI;
@@ -149,6 +147,14 @@ public abstract class Weapon {
     protected void tickCooldown(double dt) {
         cooldownTimer -= dt;
         if (cooldownTimer < 0) cooldownTimer = 0;
+    }
+
+    /** Advances the cooldown and commits it when an enabled weapon is ready to fire. */
+    protected boolean canFire(double dt, boolean firing) {
+        tickCooldown(dt);
+        if (!firing || !isReady()) return false;
+        cooldownTimer = effectiveCooldown();
+        return true;
     }
 
     /**
@@ -189,7 +195,7 @@ public abstract class Weapon {
     /** Clears the cooldown, lock state and transient multipliers (run restart). */
     public void reset() {
         cooldownTimer = 0;
-        lockedOn = false;
+        lockedTarget = null;
         fireRateMultiplier = 1.0;
         damageMultiplier = 1.0;
     }
@@ -211,13 +217,8 @@ public abstract class Weapon {
         return type.spreadDegreesAt(rank);
     }
 
-    /**
-     * Whether bolts pass through targets. The Pulse Cannon unlocks this at its rank-5
-     * milestone; subclasses may override for other qualitative models.
-     */
-    public boolean isPiercing() {
-        return rank >= 5;
-    }
+    /** Whether this weapon's shots pass through enemies. */
+    public boolean isPiercing() { return false; }
 
     public WeaponType getType() { return type; }
     public int getRank() { return rank; }
@@ -226,7 +227,7 @@ public abstract class Weapon {
     public double getCooldown() { return baseCooldown; }
 
     /** True when an enemy currently sits inside this weapon's lock cone. */
-    public boolean isLockedOn() { return lockedOn; }
+    public boolean isLockedOn() { return lockedTarget != null; }
     /** Current lock cone range in px (base widened by the rank's range bonus). */
     public double getTargetingRange() { return baseTargetingRange + type.rangeBonusAt(rank); }
     /** Half-angle of the lock cone in radians, for drawing the range marker. */

@@ -1,6 +1,8 @@
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -27,6 +29,17 @@ class UpgradeGeneratorTest {
                 .count();
     }
 
+    private static WeaponLoadout fullLoadout() {
+        WeaponLoadout loadout = new WeaponLoadout();
+        for (WeaponType type : List.of(WeaponType.PULSE_CANNON, WeaponType.POINT_DEFENSE,
+                WeaponType.RAILGUN, WeaponType.PHOTON_BEAM)) {
+            assertNotNull(loadout.add(type));
+        }
+        assertEquals(4, loadout.size());
+        assertFalse(loadout.hasSlot());
+        return loadout;
+    }
+
     @Test
     @DisplayName("A start-of-run offer never exceeds MAX_CHOICES and always includes a weapon card")
     void boundedChoicesIncludeWeapon() {
@@ -39,18 +52,43 @@ class UpgradeGeneratorTest {
     }
 
     @Test
-    @DisplayName("The single owned, upgradeable weapon yields exactly one weapon card plus stat top-ups")
-    void oneWeaponUpgradePlusStats() {
+    @DisplayName("Four equipped weapons block acquisitions and allow owned rank upgrades")
+    void fullLoadoutOnlyOffersOwnedWeaponUpgrades() {
+        WeaponLoadout loadout = fullLoadout();
+        assertNull(loadout.add(WeaponType.MISSILE_BATTERY));
+        assertFalse(loadout.has(WeaponType.MISSILE_BATTERY));
+        for (Weapon weapon : loadout.weapons()) {
+            if (weapon.getType() == WeaponType.PULSE_CANNON) continue;
+            while (weapon.upgradeRank()) { }
+        }
         UpgradeGenerator gen = new UpgradeGenerator(7L);
-        List<UpgradeOption> offers = gen.generate(freshLoadout(), 30.0);
+        List<UpgradeOption> offers = gen.generate(loadout, 30.0);
 
         assertEquals(UpgradeGenerator.MAX_CHOICES, offers.size());
+        assertTrue(offers.stream().noneMatch(o -> o.category == UpgradeOption.Category.NEW_WEAPON));
         assertEquals(1, weaponCards(offers), "only Pulse Cannon Lv.2 is available as a weapon card");
 
         UpgradeOption weapon = offers.stream()
                 .filter(o -> o.category == UpgradeOption.Category.WEAPON_UPGRADE)
                 .findFirst().orElseThrow();
         assertEquals(WeaponType.PULSE_CANNON, weapon.weaponType);
+        assertTrue(loadout.upgrade(weapon.weaponType));
+        assertEquals(2, loadout.rankOf(weapon.weaponType));
+    }
+
+    @Test
+    @DisplayName("Every new weapon can appear before the loadout fills")
+    void allSixNewWeaponsCanBeOffered() {
+        assertEquals(7, WeaponType.values().length);
+        WeaponLoadout loadout = freshLoadout();
+        Set<WeaponType> offered = EnumSet.noneOf(WeaponType.class);
+        UpgradeGenerator gen = new UpgradeGenerator(42L);
+        for (int i = 0; i < 30; i++) {
+            for (UpgradeOption option : gen.generate(loadout, 0)) {
+                if (option.category == UpgradeOption.Category.NEW_WEAPON) offered.add(option.weaponType);
+            }
+        }
+        assertEquals(EnumSet.complementOf(EnumSet.of(WeaponType.PULSE_CANNON)), offered);
     }
 
     @Test
@@ -72,11 +110,12 @@ class UpgradeGeneratorTest {
     }
 
     @Test
-    @DisplayName("When every weapon is owned and maxed, Supplies takes the weapon slot and two stats fill the rest")
+    @DisplayName("A full loadout of max-rank weapons offers Supplies and two stat upgrades")
     void exhaustedPoolOffersConsolationPlusStats() {
-        WeaponLoadout lo = freshLoadout();
-        while (lo.upgrade(WeaponType.PULSE_CANNON)) { /* drive to MAX_RANK */ }
-        assertTrue(lo.get(WeaponType.PULSE_CANNON).isMaxRank());
+        WeaponLoadout lo = fullLoadout();
+        for (Weapon weapon : lo.weapons()) {
+            while (weapon.upgradeRank()) { }
+        }
 
         List<UpgradeOption> offers = new UpgradeGenerator(1L).generate(lo, 120.0);
 

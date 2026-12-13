@@ -1,84 +1,124 @@
 import java.awt.Color;
+import java.util.function.Supplier;
 
-/**
- * The static catalogue of weapons and their fixed, balanced rank progressions
- * (SPEC §7). This is the counterpart to {@link StatType}: where stat offers are
- * randomized and escalate with time, <b>weapon</b> upgrades are deliberately
- * static and consistent so a given rank of a given weapon always grants the same,
- * tuned power (the brief's "balanced for scaling enemies").
- *
- * <p>Each weapon defines eight ranks (SPEC §7 "Maximum weapon rank: 8"). Ranks 1,
- * 2, 4, 6, 7 are <em>numerical</em> improvements (damage / fire-rate / projectiles /
- * range). Ranks <b>3, 5 and 8</b> are the qualitative milestones the brief calls for
- * (more projectiles, a piercing behaviour, an extra barrel): they are described by
- * {@link #milestone(int)} and the concrete {@link Weapon} changes its firing model
- * when it reaches them.
- *
- * <p>Only the Pulse Cannon is implemented today, but the structure is weapon-agnostic:
- * {@link #implemented()} reports whether a {@link Weapon} subclass exists, and
- * {@link #create()} constructs it. Adding a weapon means adding an enum constant and a
- * matching {@link Weapon} subclass; {@link UpgradeGenerator} and the level-up flow pick
- * it up automatically.
- */
+/** Weapon catalogue. Each stat table runs from rank 1 through rank 8. */
 public enum WeaponType {
-
-    PULSE_CANNON("Pulse Cannon", new Color(0, 255, 200), true,
-            // damage per rank (index 0 = rank 1)
+    PULSE_CANNON("Pulse Cannon", "Fires bolts straight ahead", new Color(0, 255, 200), PulseCannon::new,
             new int[]{10, 13, 16, 20, 24, 29, 35, 44},
-            // projectiles per shot per rank (the rank-3 and rank-8 milestones jump this)
             new int[]{1, 1, 3, 3, 3, 4, 4, 6},
-            // cooldown multiplier per rank (lower = faster); ranks 5/8 add barrels
-            new double[]{1.0, 0.95, 0.95, 0.9, 0.75, 0.75, 0.7, 0.6},
-            // spread (degrees) between projectiles; only used when count > 1
+            new double[]{1, .95, .95, .90, .75, .75, .70, .60},
             new double[]{0, 0, 12, 12, 12, 16, 16, 20},
-            // targeting-range bonus (px) over the base per rank
-            new int[]{0, 40, 80, 120, 160, 200, 240, 300});
+            new int[]{0, 40, 80, 120, 160, 200, 240, 300},
+            new Milestone("MULTI-SHOT", "Triple shot (3-way spread)"),
+            new Milestone("PIERCING", "Piercing bolts + faster cadence"),
+            new Milestone("SPREAD BURST", "Six-shot spread burst")),
 
-    /** Absolute cap on weapon rank (SPEC §7 "Maximum weapon rank: 8"). */
+    POINT_DEFENSE("Point Defense", "Fires short-range beams at nearby enemies in any direction",
+            new Color(255, 170, 70), PointDefense::new,
+            new int[]{15, 17, 20, 24, 28, 33, 38, 44},
+            new int[]{1, 1, 2, 2, 2, 2, 2, 3},
+            new double[]{1, .94, .94, .88, .84, .78, .71, .64},
+            new double[]{0, 0, 0, 0, 0, 0, 0, 0},
+            new int[]{0, 10, 20, 32, 42, 54, 65, 80},
+            new Milestone("DUAL LOCK", "Targets up to two enemies at once"),
+            new Milestone("POINT-BLANK", "Deals 50% more damage within half range"),
+            new Milestone("TRIPLE LOCK", "Targets up to three enemies at once")),
+
+    RAILGUN("Railgun", "Fires fast bolts that pierce enemies",
+            new Color(130, 180, 255), Railgun::new,
+            new int[]{24, 30, 36, 43, 48, 55, 63, 74},
+            new int[]{1, 1, 1, 1, 2, 2, 2, 2},
+            new double[]{1, .95, .93, .90, .88, .84, .80, .76},
+            new double[]{0, 0, 0, 0, 6, 6, 6, 6},
+            new int[]{0, 30, 60, 90, 110, 140, 170, 210},
+            new Milestone("OVERPENETRATION", "Pierces asteroids as well"),
+            new Milestone("TWIN RAILS", "Fires two piercing rail bolts"),
+            new Milestone("WIDE RAILS", "Larger bolts hit a wider path")),
+
+    PHOTON_BEAM("Photon Beam", "Fires a sustained piercing beam that recharges between bursts",
+            new Color(205, 110, 255), PhotonBeam::new,
+            new int[]{5, 7, 8, 10, 12, 14, 16, 20},
+            new int[]{1, 1, 3, 3, 4, 4, 4, 6},
+            new double[]{1, .95, .95, .90, .88, .83, .78, .72},
+            new double[]{0, 0, 18, 18, 18, 20, 20, 24},
+            new int[]{0, 35, 55, 95, 115, 145, 180, 220},
+            new Milestone("SPLIT BEAM", "Two angled rays join the forward beam"),
+            new Milestone("REAR BEAM", "Adds a beam behind the ship"),
+            new Milestone("CROSS BEAM", "Adds beams to both sides")),
+
+    MISSILE_BATTERY("Missile Battery", "Launches missiles that home in on enemies",
+            new Color(210, 250, 85), MissileBattery::new,
+            new int[]{26, 32, 36, 43, 50, 59, 69, 82},
+            new int[]{1, 1, 2, 2, 2, 2, 2, 3},
+            new double[]{1, .96, .96, .90, .88, .82, .77, .72},
+            new double[]{0, 0, 14, 14, 14, 14, 14, 22},
+            new int[]{0, 30, 60, 90, 120, 150, 180, 220},
+            new Milestone("TWIN LAUNCH", "Launches two homing missiles"),
+            new Milestone("BLAST WARHEAD", "Missiles damage nearby targets on impact"),
+            new Milestone("TRACKING SALVO", "Three missiles with sharper tracking")),
+
+    ORBITAL_DRONES("Orbital Drones", "Damages enemies with drones that orbit the ship",
+            new Color(110, 255, 175), OrbitalDrones::new,
+            new int[]{9, 12, 14, 17, 20, 24, 29, 36},
+            new int[]{1, 1, 2, 2, 3, 3, 3, 5},
+            new double[]{1, .93, .93, .87, .85, .80, .74, .68},
+            new double[]{0, 0, 0, 0, 0, 0, 0, 0},
+            new int[]{0, 4, 4, 10, 10, 16, 22, 28},
+            new Milestone("TWIN DRONES", "Adds a second orbiting drone"),
+            new Milestone("COUNTER-ORBIT", "Adds an outer counter-rotating drone"),
+            new Milestone("DEFENSE SWARM", "Adds two drones across both rings")),
+
+    MINE_LAYER("Mine Layer", "Drops explosive mines behind the ship",
+            new Color(255, 105, 95), MineLayer::new,
+            new int[]{34, 41, 48, 56, 65, 75, 86, 104},
+            new int[]{1, 1, 1, 1, 2, 2, 2, 2},
+            new double[]{1, .96, .94, .88, .88, .82, .76, .70},
+            new double[]{0, 0, 0, 0, 28, 28, 30, 36},
+            new int[]{0, 5, 8, 14, 18, 24, 30, 54},
+            new Milestone("PROXIMITY FUSE", "Mines trigger from nearby targets"),
+            new Milestone("TWIN MINES", "Drops two mines in a rear spread"),
+            new Milestone("HEAVY CHARGE", "Larger blast and trigger radius"));
+
     public static final int MAX_RANK = 8;
 
     public final String displayName;
+    public final String description;
     public final Color color;
 
-    /** Whether a concrete {@link Weapon} subclass exists that this type can build. */
-    private final boolean implemented;
-
+    private final Supplier<Weapon> factory;
     private final int[] damage;
     private final int[] projectiles;
     private final double[] cooldownMult;
     private final double[] spreadDegrees;
     private final int[] rangeBonus;
+    private final Milestone rankThree;
+    private final Milestone rankFive;
+    private final Milestone rankEight;
 
-    WeaponType(String displayName, Color color, boolean implemented,
+    WeaponType(String displayName, String description, Color color, Supplier<Weapon> factory,
                int[] damage, int[] projectiles, double[] cooldownMult,
-               double[] spreadDegrees, int[] rangeBonus) {
+               double[] spreadDegrees, int[] rangeBonus,
+               Milestone rankThree, Milestone rankFive, Milestone rankEight) {
         this.displayName = displayName;
+        this.description = description;
         this.color = color;
-        this.implemented = implemented;
+        this.factory = factory;
         this.damage = damage;
         this.projectiles = projectiles;
         this.cooldownMult = cooldownMult;
         this.spreadDegrees = spreadDegrees;
         this.rangeBonus = rangeBonus;
+        this.rankThree = rankThree;
+        this.rankFive = rankFive;
+        this.rankEight = rankEight;
     }
 
-    /** True when {@link #create()} can return a working {@link Weapon} for this type. */
-    public boolean implemented() { return implemented; }
+    public boolean implemented() { return factory != null; }
 
-    /**
-     * Builds a fresh {@link Weapon} instance of this type. Only implemented types may
-     * be created; the loadout only ever calls this for {@link #implemented()} types.
-     */
     public Weapon create() {
-        switch (this) {
-            case PULSE_CANNON:
-                return new PulseCannon(this);
-            default:
-                throw new IllegalStateException("No Weapon subclass for " + name());
-        }
+        if (!implemented()) throw new IllegalStateException("No Weapon subclass for " + name());
+        return factory.get();
     }
-
-    // --- Rank-indexed stat accessors (rank is 1-based; clamped to [1, MAX_RANK]) ---
 
     private static int idx(int rank) {
         return Math.max(1, Math.min(MAX_RANK, rank)) - 1;
@@ -90,36 +130,29 @@ public enum WeaponType {
     public double spreadDegreesAt(int rank) { return spreadDegrees[idx(rank)]; }
     public int rangeBonusAt(int rank) { return rangeBonus[idx(rank)]; }
 
-    /** True when {@code rank} is a qualitative milestone (3, 5, 8) rather than a pure number bump. */
-    public boolean isMilestone(int rank) {
-        return rank == 3 || rank == 5 || rank == 8;
+    private Milestone milestoneAt(int rank) {
+        return switch (rank) {
+            case 3 -> rankThree;
+            case 5 -> rankFive;
+            case 8 -> rankEight;
+            default -> null;
+        };
     }
 
-    /**
-     * Human-readable description of what reaching {@code rank} grants. For milestone
-     * ranks it names the qualitative change so the level-up card can advertise it.
-     */
+    public boolean isMilestone(int rank) { return milestoneAt(rank) != null; }
+
+    /** Describes the improvement the player will receive by choosing this rank. */
     public String upgradeBlurb(int rank) {
         if (rank > MAX_RANK) return "Fully upgraded";
         if (rank <= 0) return displayName + " Lv." + rank;
-        if (!isMilestone(rank)) return "+Damage / fire-rate / range";
-        // Milestone text is the only weapon-specific description.
-        if (this == PULSE_CANNON) {
-            return switch (rank) {
-                case 3 -> "Triple shot (3-way spread)";
-                case 5 -> "Piercing bolts + faster cadence";
-                case 8 -> "Six-shot spread burst";
-                default -> milestone(rank);
-            };
-        }
-        return milestone(rank);
+        Milestone upgrade = milestoneAt(rank);
+        return upgrade == null ? "+Damage / fire-rate / range" : upgrade.blurb();
     }
 
-    /** Short label for the qualitative mechanic unlocked at {@code rank}, or {@code null}. */
     public String milestone(int rank) {
-        if (rank == 3) return "MULTI-SHOT";
-        if (rank == 5) return "PIERCING";
-        if (rank == 8) return "SPREAD BURST";
-        return null;
+        Milestone upgrade = milestoneAt(rank);
+        return upgrade == null ? null : upgrade.label();
     }
+
+    private record Milestone(String label, String blurb) {}
 }
