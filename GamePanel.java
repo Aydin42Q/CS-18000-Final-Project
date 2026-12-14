@@ -1,5 +1,7 @@
 import java.awt.*;
 import java.awt.event.ActionEvent;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
@@ -64,7 +66,7 @@ public class GamePanel extends JPanel implements Runnable {
     private final List<Asteroid> asteroids = new ArrayList<>();
     private final List<Pickup> pickups = new ArrayList<>();
 
-    /** Shared banked coins and sector unlocks (SPEC §12). */
+    /** Shared banked coins, permanent upgrades and sector unlocks (SPEC §12). */
     private final ProgressionManager progression;
 
     /** Per-run tallies summarised on the death / run-completed screen (SPEC §3). */
@@ -81,10 +83,13 @@ public class GamePanel extends JPanel implements Runnable {
      * {@link Phase#VICTORY} and {@link Phase#GAME_OVER} show a
      * {@link RunEndMenu} overlay so the mouse can drive the run-end actions (SPEC §3 / §11).
      */
-    private enum Phase { MENU, PLAYING, LEVEL_UP, VICTORY, GAME_OVER }
+    private enum Phase { MENU, PLAYING, PAUSED, LEVEL_UP, VICTORY, GAME_OVER }
+
+    private final PauseMenu pauseMenu = new PauseMenu();
+    private boolean escapeHeld;
 
     /**
-     * The level-up overlay currently shown while {@link #phase} is {@link Phase#LEVEL_UP}
+     * The level-up overlay shown in {@link Phase#LEVEL_UP} and retained while paused
      * (SPEC §3 "a menu appear to allow the player to select form one of three upgrades").
      * Owned by the {@link #modelLock}: built when a pending level-up is consumed, cleared
      * when a choice is applied. Its own {@link LevelUpMenu#actionAt} hit-tests clicks.
@@ -137,15 +142,31 @@ public class GamePanel extends JPanel implements Runnable {
         player = new Player(World.WORLD_WIDTH / 2.0, World.WORLD_HEIGHT / 2.0);
         input = new InputHandler();
         frontEndMenu = new FrontEndMenu(world, this::startRun, this::quit,
-                this::isLevelUnlocked, this::unlockAllSectors);
+                this::isLevelUnlocked, this::unlockAllSectors, progression);
         add(frontEndMenu, BorderLayout.CENTER);
 
         addKeyListener(input);
-        getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "mainMenu");
-        getActionMap().put("mainMenu", new AbstractAction() {
+        getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "togglePause");
+        getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0, true), "releasePause");
+        getActionMap().put("togglePause", new AbstractAction() {
             @Override
             public void actionPerformed(ActionEvent event) {
-                showMainMenu();
+                handleEscape();
+            }
+        });
+        getActionMap().put("releasePause", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent event) {
+                escapeHeld = false;
+            }
+        });
+        addFocusListener(new FocusAdapter() {
+            @Override
+            public void focusLost(FocusEvent event) {
+                escapeHeld = false;
+                synchronized (modelLock) {
+                    input.releaseHeldKeys();
+                }
             }
         });
 
@@ -154,7 +175,10 @@ public class GamePanel extends JPanel implements Runnable {
         MouseAdapter mouse = new MouseAdapter() {
             @Override
             public void mouseMoved(MouseEvent e) {
-                if (phase == Phase.LEVEL_UP && levelUpMenu != null) {
+                if (phase == Phase.PAUSED) {
+                    menuHover = pauseMenu.buttonIndexAt(e.getX(), e.getY());
+                    repaint();
+                } else if (phase == Phase.LEVEL_UP && levelUpMenu != null) {
                     menuHover = levelUpMenu.actionAt(e.getX(), e.getY());
                 } else {
                     RunEndMenu menu = currentMenu;
@@ -165,9 +189,22 @@ public class GamePanel extends JPanel implements Runnable {
             @Override
             public void mouseExited(MouseEvent e) {
                 menuHover = -1;
+                if (phase == Phase.PAUSED) repaint();
             }
             @Override
             public void mouseClicked(MouseEvent e) {
+                if (phase == Phase.PAUSED) {
+                    if (!SwingUtilities.isLeftMouseButton(e)) return;
+                    PauseMenu.Action action = pauseMenu.actionAt(e.getX(), e.getY());
+                    if (action == PauseMenu.Action.RESUME) {
+                        synchronized (modelLock) {
+                            setPaused(false);
+                        }
+                    } else if (action == PauseMenu.Action.MAIN_MENU) {
+                        showMainMenu();
+                    }
+                    return;
+                }
                 // Level-up cards / reroll are handled synchronously under the model lock.
                 if (phase == Phase.LEVEL_UP) {
                     synchronized (modelLock) {
@@ -188,6 +225,33 @@ public class GamePanel extends JPanel implements Runnable {
         addMouseMotionListener(mouse);
     }
 
+    private void handleEscape() {
+        if (escapeHeld) return;
+        escapeHeld = true;
+
+        synchronized (modelLock) {
+            if (phase == Phase.PLAYING || phase == Phase.LEVEL_UP || phase == Phase.PAUSED) {
+                setPaused(phase != Phase.PAUSED);
+                return;
+            }
+            if (phase != Phase.VICTORY && phase != Phase.GAME_OVER) return;
+        }
+        showMainMenu();
+    }
+
+    /** Opens the pause overlay or resumes the suspended activity. Caller holds {@link #modelLock}. */
+    private void setPaused(boolean paused) {
+        input.setPaused(paused);
+        menuHover = -1;
+        if (paused) {
+            pauseMenu.layout(getWidth(), getHeight());
+            phase = Phase.PAUSED;
+        } else {
+            phase = levelUpMenu == null ? Phase.PLAYING : Phase.LEVEL_UP;
+        }
+        repaint();
+    }
+
     public void startGame() {
         if (gameThread == null) {
             running = true;
@@ -202,6 +266,7 @@ public class GamePanel extends JPanel implements Runnable {
 
     void showMainMenu() {
         synchronized (modelLock) {
+            retryProgressionSave();
             input.reset();
             currentMenu = null;
             levelUpMenu = null;
@@ -213,10 +278,29 @@ public class GamePanel extends JPanel implements Runnable {
         repaint();
     }
 
-    private void quit() {
-        stopGame();
+    void quit() {
+        synchronized (modelLock) {
+            if (!retryProgressionSave() && JOptionPane.showConfirmDialog(this,
+                    "Your latest progress could not be saved. Quit anyway?",
+                    "Progress Save Failed", JOptionPane.YES_NO_OPTION,
+                    JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) {
+                return;
+            }
+            stopGame();
+        }
         Window window = SwingUtilities.getWindowAncestor(this);
         if (window != null) window.dispose();
+    }
+
+    private boolean retryProgressionSave() {
+        if (!progression.hasUnsavedChanges()) return true;
+        try {
+            progression.save();
+            return true;
+        } catch (UncheckedIOException ex) {
+            System.err.println(ex);
+            return false;
+        }
     }
 
     private boolean isLevelUnlocked(Level candidate) {
@@ -330,9 +414,10 @@ public class GamePanel extends JPanel implements Runnable {
             if (dt > 0.1) dt = frameTime;
 
             synchronized (modelLock) {
+                if (!running) break;
                 update(dt);
             }
-            if (phase != Phase.MENU) render();
+            if (phase != Phase.MENU && phase != Phase.PAUSED) render();
 
             // Simple frame pacing
             try {
@@ -350,7 +435,7 @@ public class GamePanel extends JPanel implements Runnable {
             return;
         }
 
-        // Menu and run-end states leave the simulation frozen (SPEC §3 / §11).
+        // Pausing, the main menu and run-end overlays freeze the simulation.
         if (phase != Phase.PLAYING) {
             input.clearNumberKeys();
             return;
@@ -574,7 +659,7 @@ public class GamePanel extends JPanel implements Runnable {
             return RunEndMenu.victory("Sector " + nextSector + " unlocked");
         } catch (UncheckedIOException ex) {
             System.err.println(ex);
-            return RunEndMenu.victory("Sector " + nextSector + " unlocked for this session");
+            return RunEndMenu.victory("Sector " + nextSector + " unlocked (save pending)");
         }
     }
 
@@ -899,8 +984,6 @@ public class GamePanel extends JPanel implements Runnable {
     private static final double ASTEROID_SPAWN_INTERVAL = 3.5;
     /** Bounciness for asteroid impacts (rocky, moderately springy). */
     private static final double ASTEROID_RESTITUTION = 0.7;
-    /** Radius (px) within which pickups are magnetically drawn to the player (§10). */
-    private static final double MAGNET_RADIUS = 150.0;
     /** Speed (px/s) a magnetised pickup homes toward the player. */
     private static final double MAGNET_PULL_SPEED = 280.0;
 
@@ -1005,7 +1088,7 @@ public class GamePanel extends JPanel implements Runnable {
     }
 
     /**
-     * Updates pickups (drift/expire + magnetic pull within {@link #MAGNET_RADIUS})
+     * Updates pickups (drift/expire + magnetic pull within the ship's magnet range)
      * and collects the ones touching the player, applying their effect (SPEC §9).
      * Collected or expired pickups are removed.
      */
@@ -1014,7 +1097,7 @@ public class GamePanel extends JPanel implements Runnable {
             Pickup pk = pickups.get(i);
             double gap = World.wrappedDistance(pk.getX(), pk.getY(),
                     player.getX(), player.getY());
-            if (gap < MAGNET_RADIUS + player.getMagnetBonus()) {
+            if (gap < player.getEffectiveMagnetRadius()) {
                 pk.pullToward(player.getX(), player.getY(), MAGNET_PULL_SPEED);
             }
             pk.update(dt);
@@ -1143,6 +1226,14 @@ public class GamePanel extends JPanel implements Runnable {
         // HUD
         drawHud(g2, vw);
 
+        if (phase == Phase.PAUSED) {
+            pauseMenu.layout(vw, vh);
+            pauseMenu.draw(g2, player, vw, vh, menuHover);
+        }
+        if (phase == Phase.PLAYING || phase == Phase.PAUSED) {
+            WeaponHud.draw(g2, loadout, vw, vh);
+        }
+
         // Run-end overlay (victory / defeat / completed): drawn last so it covers the
         // frozen world and HUD. Re-laid-out each frame so its button hit-rects stay
         // current with the viewport size.
@@ -1268,7 +1359,7 @@ public class GamePanel extends JPanel implements Runnable {
                 : "[L] skip 30s   [K] level-up (test)";
         String[] hints = { "W/S thrust   A/D turn", "SPACE toggle auto-fire",
                 SPAWN_HINTS[0], SPAWN_HINTS[1], SPAWN_HINTS[2],
-                testHints, "[Esc] main menu",
+                testHints, "[Esc] pause / ship stats",
                 "enemies: " + enemies.size() + "   asteroids: " + asteroids.size() };
         int y = 24;
         for (String h : hints) {

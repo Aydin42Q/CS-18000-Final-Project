@@ -1,5 +1,7 @@
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.List;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -62,6 +64,46 @@ class PlayerStatTest {
     }
 
     @Test
+    void turnRateBonusAddsToShopTurnRate() {
+        Player shopOnly = player();
+        shopOnly.setPermanentFlightBonuses(0, 0, 25);
+        Player upgraded = player();
+        upgraded.setPermanentFlightBonuses(0, 0, 25);
+        upgraded.applyStat(StatType.TURN_RATE, 0.12);
+        upgraded.applyStat(StatType.TURN_RATE, 0.11);
+
+        double dt = 1.0 / 60.0;
+        shopOnly.update(dt, false, false, false, true);
+        upgraded.update(dt, false, false, false, true);
+        assertEquals(shopOnly.getAngle() + 0.23 * dt, upgraded.getAngle(), 1e-9);
+    }
+
+    @Test
+    void postHitImmunityBonusAppliesOnTheNextHit() {
+        Player p = player();
+        p.setPermanentSurvivalBonuses(Player.MAX_HEALTH, 0, 0.15);
+        double shopDuration = Player.INVULN_TIME + 0.15;
+
+        p.takeDamage(10);
+        p.applyStat(StatType.POST_HIT_IMMUNITY, 0.17);
+        p.update(shopDuration + 0.01);
+        assertFalse(p.isInvulnerable());
+
+        p.takeDamage(10);
+        p.update(shopDuration + 0.01);
+        assertTrue(p.isInvulnerable());
+        p.takeDamage(10);
+        assertEquals(Player.MAX_HEALTH - 20, p.getHealth());
+
+        p.update(0.17);
+        assertFalse(p.isInvulnerable());
+
+        PowerUpType invulnerability = PowerUpType.INVULNERABILITY;
+        p.applyPowerUp(invulnerability);
+        assertEquals(invulnerability.duration, p.getPowerUpRemaining(invulnerability), 1e-9);
+    }
+
+    @Test
     @DisplayName("Non-positive or non-finite stat values are ignored")
     void ignoresBadValues() {
         Player p = player();
@@ -89,6 +131,35 @@ class PlayerStatTest {
         assertEquals(0, p.getMaxHealthBonus());
         assertEquals(0.0, p.getMagnetBonus(), 1e-9);
         assertEquals(1.0, p.getGlobalDamageMultiplier(), 1e-9);
+    }
+
+    @Test
+    void shipStatsKeepShopAndRunBonusesSeparate() {
+        Player p = player();
+        p.setPermanentSurvivalBonuses(120, 0, 0.15);
+        p.setPermanentFlightBonuses(0, 0, 25);
+        p.setPermanentWeaponBonuses(15, 20, 2);
+        p.applyStat(StatType.GLOBAL_DAMAGE, 45);
+        p.applyStat(StatType.MAX_HEALTH, 12.6);
+        p.applyStat(StatType.TURN_RATE, 0.23);
+        p.applyStat(StatType.POST_HIT_IMMUNITY, 0.17);
+
+        List<Player.ShipStat> expected = List.of(
+                new Player.ShipStat("Weapon Damage Bonus", 15, 45, "%"),
+                new Player.ShipStat("Max Health", 120, 13, "HP"),
+                new Player.ShipStat("Turn Rate", 4.5, 0.23, "rad/s"),
+                new Player.ShipStat("Post-hit Immunity", 1.15, 0.17, "s")
+        );
+        List<Player.ShipStat> beforeReset = p.getShipStats();
+        assertTrue(beforeReset.containsAll(expected), beforeReset::toString);
+
+        p.reset(1500, 1500);
+
+        List<Player.ShipStat> afterReset = p.getShipStats();
+        for (Player.ShipStat stat : expected) {
+            Player.ShipStat resetStat = new Player.ShipStat(stat.name(), stat.base(), 0, stat.unit());
+            assertTrue(afterReset.contains(resetStat), resetStat::toString);
+        }
     }
 
     @Test

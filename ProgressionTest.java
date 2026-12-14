@@ -1,6 +1,7 @@
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -191,5 +192,125 @@ class ProgressionTest {
         upgraded.takeDamage(120);
         upgraded.reset(1500, 1500);
         assertEquals(150, upgraded.getHealth());
+    }
+
+    @Test
+    @DisplayName("Saved speed and magnet ranks combine with temporary bonuses until restart")
+    void permanentMovementBonusesSurviveRunReset() {
+        ProgressionManager first = new ProgressionManager(savePath);
+        first.addMoney(150);
+        assertTrue(first.purchase("speed"));
+        assertTrue(first.purchase("magnet"));
+        assertTrue(first.purchase("magnet"));
+
+        Player player = new Player(1500, 1500);
+        new ProgressionManager(savePath).applyToPlayer(player);
+        assertEquals(Player.MAX_SPEED + 25, player.getEffectiveMaxSpeed());
+        assertEquals(60, player.getMagnetBonus());
+
+        player.applyStat(StatType.MOVE_SPEED, 12);
+        player.applyStat(StatType.MAGNET, 20);
+        assertEquals(Player.MAX_SPEED + 37, player.getEffectiveMaxSpeed());
+        assertEquals(80, player.getMagnetBonus());
+
+        player.reset(1500, 1500);
+        assertEquals(Player.MAX_SPEED + 25, player.getEffectiveMaxSpeed());
+        assertEquals(60, player.getMagnetBonus());
+    }
+
+    @Test
+    @DisplayName("Saved flight ranks change forward thrust, reverse thrust and turning")
+    void savedFlightUpgradesChangeShipPhysics() {
+        ProgressionManager first = new ProgressionManager(savePath);
+        first.addMoney(200);
+        assertTrue(first.purchase("acceleration"));
+        assertTrue(first.purchase("acceleration"));
+        assertTrue(first.purchase("turn_rate"));
+
+        Player baseline = new Player(1500, 1500);
+        Player upgraded = new Player(1500, 1500);
+        new ProgressionManager(savePath).applyToPlayer(upgraded);
+
+        baseline.update(0.1, true, false, false, false);
+        upgraded.update(0.1, true, false, false, false);
+        assertEquals(baseline.getVy() * 1.2, upgraded.getVy(), 1e-9);
+        assertEquals(baseline.getEffectiveMaxSpeed(), upgraded.getEffectiveMaxSpeed());
+
+        baseline.reset(1500, 1500);
+        upgraded.reset(1500, 1500);
+        baseline.update(0.1, false, true, false, false);
+        upgraded.update(0.1, false, true, false, false);
+        assertEquals(baseline.getVy() * 1.2, upgraded.getVy(), 1e-9);
+
+        baseline.update(0.1, false, false, false, true);
+        upgraded.update(0.1, false, false, false, true);
+        assertEquals(baseline.getAngle() * 1.05, upgraded.getAngle(), 1e-9);
+    }
+
+    @Test
+    @DisplayName("Saved weapon ranks combine with temporary stats and extend Rapid Fire")
+    void savedWeaponUpgradesAffectDamageCadenceAndRapidFire() {
+        ProgressionManager first = new ProgressionManager(savePath);
+        first.addMoney(300);
+        assertTrue(first.purchase("damage"));
+        assertTrue(first.purchase("damage"));
+        assertTrue(first.purchase("fire_rate"));
+        assertTrue(first.purchase("rapid_fire_duration"));
+
+        Player player = new Player(1500, 1500);
+        new ProgressionManager(savePath).applyToPlayer(player);
+        assertEquals(1.16, player.getGlobalDamageMultiplier(), 1e-9);
+        assertEquals(1.0 / 1.06, player.getFireRateMultiplier(), 1e-9);
+
+        player.applyStat(StatType.GLOBAL_DAMAGE, 10);
+        player.applyStat(StatType.FIRE_RATE, 15);
+        player.applyPowerUp(PowerUpType.RAPID_FIRE);
+        assertEquals(1.26, player.getGlobalDamageMultiplier(), 1e-9);
+        assertEquals(PowerUpType.RAPID_FIRE.fireRateMultiplier / 1.21, player.getFireRateMultiplier(), 1e-9);
+        assertEquals(PowerUpType.RAPID_FIRE.duration + 1, player.getPowerUpRemaining(PowerUpType.RAPID_FIRE));
+
+        player.reset(1500, 1500);
+        assertEquals(1.16, player.getGlobalDamageMultiplier(), 1e-9);
+        assertEquals(1.0 / 1.06, player.getFireRateMultiplier(), 1e-9);
+        assertFalse(player.hasPowerUp(PowerUpType.RAPID_FIRE));
+    }
+
+    @Test
+    @DisplayName("Saved shield ranks extend post-hit invulnerability")
+    void savedShieldRanksExtendPostHitGrace() {
+        ProgressionManager first = new ProgressionManager(savePath);
+        first.addMoney(100);
+        assertTrue(first.purchase("invulnerability_duration"));
+
+        Player player = new Player(1500, 1500);
+        new ProgressionManager(savePath).applyToPlayer(player);
+        player.takeDamage(10);
+        player.update(Player.INVULN_TIME + 0.1);
+        assertTrue(player.isInvulnerable());
+        player.update(0.06);
+        assertFalse(player.isInvulnerable());
+    }
+
+    @Test
+    @DisplayName("A failed save keeps earned coins for retry and rolls back a purchase")
+    void failedSaveCanRetryWithoutRepurchasing() throws IOException {
+        Path blockedDirectory = tempDir.resolve("blocked");
+        Path blockedSave = blockedDirectory.resolve("progression.sav");
+        ProgressionManager pm = new ProgressionManager(blockedSave);
+        Files.createFile(blockedDirectory);
+
+        assertThrows(UncheckedIOException.class, () -> pm.addMoney(60));
+        assertTrue(pm.hasUnsavedChanges());
+        assertThrows(UncheckedIOException.class, () -> pm.purchase("health"));
+        assertEquals(60, pm.getMoney());
+        assertEquals(0, pm.getRank("health"));
+        assertTrue(pm.hasUnsavedChanges());
+
+        Files.delete(blockedDirectory);
+        pm.save();
+        assertFalse(pm.hasUnsavedChanges());
+        ProgressionManager reloaded = new ProgressionManager(blockedSave);
+        assertEquals(60, reloaded.getMoney());
+        assertEquals(0, reloaded.getRank("health"));
     }
 }

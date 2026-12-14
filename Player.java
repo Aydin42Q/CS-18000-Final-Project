@@ -1,5 +1,6 @@
 import java.awt.*;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -27,12 +28,21 @@ public class Player extends Entity {
      * while permanent upgrades (applied via {@link #setMaxHealth}) are retained.
      */
     private int permanentMax = MAX_HEALTH;
+    private double permanentSpeedBonus;
+    private double permanentThrustMultiplier = 1.0;
+    private double permanentTurnMultiplier = 1.0;
+    private double permanentMagnetBonus;
+    private double permanentDamageBonus;
+    private double permanentFireRateBonus;
+    private double permanentRapidFireSeconds;
+    private double permanentInvulnerabilitySeconds;
 
     // --- Physics tuning ---
     private static final double THRUST = 280.0;        // acceleration px/s^2
     private static final double TURN_SPEED = 3.6;      // radians/s
     private static final double FRICTION = 0.40;       // velocity damping per second
     public static final double MAX_SPEED = 320.0;      // velocity clamp px/s
+    private static final double MAGNET_RADIUS = 150.0; // pickup attraction radius in px
 
     // --- Combat tuning ---
     public static final double INVULN_TIME = 1.0;      // seconds of invulnerability after a hit
@@ -52,15 +62,14 @@ public class Player extends Entity {
     private final Map<PowerUpType, Double> powerTimers = new EnumMap<>(PowerUpType.class);
 
     // --- Run-stat bonuses (SPEC §10 "Stat stacking"), accumulated by level-up choices ---
-    // These reset every run (via reset()); permanent shop upgrades use setMaxHealth.
+    // These reset every run (via reset()).
     private int maxHealthBonus = 0;   // extra max HP from MAX_HEALTH stat picks
     private double moveSpeedBonus = 0;   // extra top speed (px/s) from MOVE_SPEED picks
     private double magnetBonus = 0;      // extra pickup magnet radius (px) from MAGNET picks
     private double globalDamageBonus = 0; // percent (+) weapon-damage bonus from GLOBAL_DAMAGE picks
     private double fireRateBonus = 0;     // percent (+) faster firing from FIRE_RATE picks
-
-    /** Base top speed before run bonuses; {@link #MAX_SPEED} stays the raw constant. */
-    private static final double BASE_MAX_SPEED = MAX_SPEED;
+    private double turnRateBonus = 0;
+    private double postHitImmunityBonus = 0;
 
     public Player(double x, double y) {
         super(x, y, SHIP_WIDTH / 2.0, MAX_HEALTH);
@@ -93,21 +102,22 @@ public class Player extends Entity {
         }
 
         // Turning
-        if (left)  angle -= TURN_SPEED * dt;
-        if (right) angle += TURN_SPEED * dt;
+        double turn = (getBaseTurnRate() + turnRateBonus) * dt;
+        if (left)  angle -= turn;
+        if (right) angle += turn;
 
         // Direction vector (0 rad points up: -Y)
         double dirX = Math.sin(angle);
         double dirY = -Math.cos(angle);
 
-        // Thrust
+        double thrust = getThrust();
         if (forward) {
-            vx += dirX * THRUST * dt;
-            vy += dirY * THRUST * dt;
+            vx += dirX * thrust * dt;
+            vy += dirY * thrust * dt;
         }
         if (backward) {
-            vx -= dirX * THRUST * 0.6 * dt;
-            vy -= dirY * THRUST * 0.6 * dt;
+            vx -= dirX * thrust * 0.6 * dt;
+            vy -= dirY * thrust * 0.6 * dt;
         }
 
         // Friction / damping (frame-rate independent)
@@ -115,7 +125,7 @@ public class Player extends Entity {
         vx *= damping;
         vy *= damping;
 
-        // Clamp speed (base top speed plus any MOVE_SPEED run-stat bonus)
+        // Clamp speed to the upgraded top speed.
         double cap = getEffectiveMaxSpeed();
         double speed = Math.hypot(vx, vy);
         if (speed > cap) {
@@ -210,7 +220,7 @@ public class Player extends Entity {
 
     /**
      * Applies damage only when not currently invulnerable; a successful hit
-     * starts the {@link #INVULN_TIME} grace window. Per SPEC, contact/ram damage
+     * starts a grace window based on {@link #INVULN_TIME} plus bonuses. Per SPEC, contact/ram damage
      * hits the player but is ignored while the grace timer is active.
      */
     @Override
@@ -218,18 +228,18 @@ public class Player extends Entity {
         if (isInvulnerable()) return;
         super.takeDamage(amount);
         if (alive) {
-            invulnTimer = INVULN_TIME;
+            invulnTimer = getBasePostHitImmunityDuration() + postHitImmunityBonus;
         }
     }
 
     /**
-     * Activates a temporary power-up (SPEC §9), resetting its countdown to the
-     * type's base duration. Re-applying an already-active effect simply refreshes
-     * (does not stack) its timer, which is the intended behaviour for pickups.
+     * Activates a temporary power-up (SPEC §9), refreshing its countdown with the
+     * base duration and any purchased bonus for that power-up.
      */
     public void applyPowerUp(PowerUpType type) {
         if (type == null) return;
-        powerTimers.put(type, type.duration);
+        double duration = type == PowerUpType.RAPID_FIRE ? getRapidFireDuration() : type.duration;
+        powerTimers.put(type, duration);
     }
 
     /** True while {@code type} is currently active on the player. */
@@ -248,10 +258,8 @@ public class Player extends Entity {
     }
 
     /**
-     * Combined weapon fire-rate multiplier from all active rapid-fire style
-     * power-ups (SPEC §9). Lower than 1 speeds up firing; returns 1 when none are
-     * active. Multipliers of any cadence-altering power-ups are compounded so a
-     * future stacking power-up works without touching this method.
+     * Weapon cooldown multiplier from power-ups and fire-rate bonuses.
+     * Lower values increase shot frequency.
      */
     public double getFireRateMultiplier() {
         double mult = 1.0;
@@ -260,12 +268,8 @@ public class Player extends Entity {
                 mult *= e.getKey().fireRateMultiplier;
             }
         }
-        // A FIRE_RATE run-stat bonus makes every weapon fire faster (cooldown scales
-        // by 1/(1+bonus)), compounding with any rapid-fire power-up above.
-        if (fireRateBonus > 0) {
-            mult *= 1.0 / (1.0 + fireRateBonus / 100.0);
-        }
-        return mult;
+        // Permanent and run bonuses increase shot frequency, so divide cooldown by their combined factor.
+        return mult / (1.0 + (permanentFireRateBonus + fireRateBonus) / 100.0);
     }
 
     // --- Run-stat bonuses (SPEC §10) ---------------------------------------------
@@ -287,6 +291,8 @@ public class Player extends Entity {
             case MAGNET -> magnetBonus += value;
             case GLOBAL_DAMAGE -> globalDamageBonus += value;
             case FIRE_RATE -> fireRateBonus += value;
+            case TURN_RATE -> turnRateBonus += value;
+            case POST_HIT_IMMUNITY -> postHitImmunityBonus += value;
         }
     }
 
@@ -300,19 +306,66 @@ public class Player extends Entity {
         this.health = Math.min(this.maxHealth, this.health + amount);
     }
 
-    /** Base top speed plus the MOVE_SPEED bonus. */
-    public double getEffectiveMaxSpeed() { return BASE_MAX_SPEED + moveSpeedBonus; }
+    /** Base top speed plus permanent and run bonuses. */
+    public double getEffectiveMaxSpeed() { return MAX_SPEED + permanentSpeedBonus + moveSpeedBonus; }
 
-    /** Global weapon-damage multiplier from the GLOBAL_DAMAGE stat (1.0 = no bonus). */
-    public double getGlobalDamageMultiplier() { return 1.0 + globalDamageBonus / 100.0; }
+    /** Global weapon-damage multiplier from permanent and run bonuses. */
+    public double getGlobalDamageMultiplier() {
+        return 1.0 + (permanentDamageBonus + globalDamageBonus) / 100.0;
+    }
 
-    /** Extra pickup magnet radius from the MAGNET stat. */
-    public double getMagnetBonus() { return magnetBonus; }
+    /** Extra pickup magnet radius from permanent and run bonuses. */
+    public double getMagnetBonus() { return permanentMagnetBonus + magnetBonus; }
+
+    /** Pickup attraction radius, including permanent and run bonuses. */
+    public double getEffectiveMagnetRadius() { return MAGNET_RADIUS + getMagnetBonus(); }
 
     public double getMoveSpeedBonus() { return moveSpeedBonus; }
     public double getGlobalDamageBonus() { return globalDamageBonus; }
     public double getFireRateBonus() { return fireRateBonus; }
     public int getMaxHealthBonus() { return maxHealthBonus; }
+
+    /** A ship stat's value at run start and the bonus earned during this run. */
+    public record ShipStat(String name, double base, double runBonus, String unit) { }
+
+    /** Permanent shop upgrades are included in base values. Timed power-ups are tracked separately. */
+    public List<ShipStat> getShipStats() {
+        return List.of(
+                new ShipStat(StatType.MAX_HEALTH.displayName, permanentMax, maxHealth - permanentMax, "HP"),
+                new ShipStat(StatType.MOVE_SPEED.displayName, MAX_SPEED + permanentSpeedBonus, moveSpeedBonus, "px/s"),
+                new ShipStat("Weapon Damage Bonus", permanentDamageBonus, globalDamageBonus, "%"),
+                new ShipStat("Fire Rate Bonus", permanentFireRateBonus, fireRateBonus, "%"),
+                new ShipStat(StatType.MAGNET.displayName, MAGNET_RADIUS + permanentMagnetBonus, magnetBonus, "px"),
+                new ShipStat("Thrust", getThrust(), 0, "px/s²"),
+                new ShipStat(StatType.TURN_RATE.displayName, getBaseTurnRate(), turnRateBonus, "rad/s"),
+                new ShipStat(StatType.POST_HIT_IMMUNITY.displayName, getBasePostHitImmunityDuration(),
+                        postHitImmunityBonus, "s"),
+                new ShipStat("Rapid Fire Duration", getRapidFireDuration(), 0, "s")
+        );
+    }
+
+    private double getThrust() { return THRUST * permanentThrustMultiplier; }
+    private double getBaseTurnRate() { return TURN_SPEED * permanentTurnMultiplier; }
+    private double getBasePostHitImmunityDuration() { return INVULN_TIME + permanentInvulnerabilitySeconds; }
+    private double getRapidFireDuration() { return PowerUpType.RAPID_FIRE.duration + permanentRapidFireSeconds; }
+
+    void setPermanentFlightBonuses(double speed, double accelerationPercent, double turnRatePercent) {
+        permanentSpeedBonus = speed;
+        permanentThrustMultiplier = 1.0 + accelerationPercent / 100.0;
+        permanentTurnMultiplier = 1.0 + turnRatePercent / 100.0;
+    }
+
+    void setPermanentWeaponBonuses(double damagePercent, double fireRatePercent, double rapidFireSeconds) {
+        permanentDamageBonus = damagePercent;
+        permanentFireRateBonus = fireRatePercent;
+        permanentRapidFireSeconds = rapidFireSeconds;
+    }
+
+    void setPermanentSurvivalBonuses(int upgradedMaxHealth, double magnetRadius, double invulnerabilitySeconds) {
+        setMaxHealth(upgradedMaxHealth);
+        permanentMagnetBonus = magnetRadius;
+        permanentInvulnerabilitySeconds = invulnerabilitySeconds;
+    }
 
     /**
      * Restores hit points from a health pickup (SPEC §9 / §14), clamped to the
@@ -377,6 +430,8 @@ public class Player extends Entity {
         this.magnetBonus = 0;
         this.globalDamageBonus = 0;
         this.fireRateBonus = 0;
+        this.turnRateBonus = 0;
+        this.postHitImmunityBonus = 0;
         this.maxHealth = permanentMax;
         this.health = maxHealth;
         this.alive = true;

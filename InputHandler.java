@@ -12,6 +12,7 @@ public class InputHandler implements KeyListener {
 
     private boolean up, down, left, right;
     private boolean autoFire = true;
+    private boolean paused;
 
     // The game loop interprets number keys using the current screen.
     private final ConcurrentLinkedQueue<Integer> numberKeys = new ConcurrentLinkedQueue<>();
@@ -30,15 +31,19 @@ public class InputHandler implements KeyListener {
     public void keyPressed(KeyEvent e) {
         int code = e.getKeyCode();
         if (numberForKey(code) > 0) {
-            if (heldNumberKeys.add(code)) numberKeys.add(code);
+            if (heldNumberKeys.add(code) && !paused) numberKeys.add(code);
             return;
         }
 
         switch (code) {
-            case KeyEvent.VK_W: up = true; break;
-            case KeyEvent.VK_S: down = true; break;
-            case KeyEvent.VK_A: left = true; break;
-            case KeyEvent.VK_D: right = true; break;
+            case KeyEvent.VK_W: up = true; return;
+            case KeyEvent.VK_S: down = true; return;
+            case KeyEvent.VK_A: left = true; return;
+            case KeyEvent.VK_D: right = true; return;
+        }
+        if (paused) return;
+
+        switch (code) {
             case KeyEvent.VK_SPACE: autoFire = !autoFire; break;
             // TESTING: skip the run timer ahead by 30 seconds.
             case KeyEvent.VK_L: timeSkipRequested = true; break;
@@ -86,9 +91,23 @@ public class InputHandler implements KeyListener {
     }
 
     void reset() {
-        up = down = left = right = false;
+        releaseHeldKeys();
         autoFire = true;
+        paused = false;
+        clearPendingActions();
+    }
+
+    void releaseHeldKeys() {
+        up = down = left = right = false;
         heldNumberKeys.clear();
+    }
+
+    void setPaused(boolean paused) {
+        this.paused = paused;
+        if (paused) clearPendingActions();
+    }
+
+    private void clearPendingActions() {
         clearNumberKeys();
         timeSkipRequested = false;
         levelTestRequested = false;

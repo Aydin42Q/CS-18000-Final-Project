@@ -92,21 +92,36 @@ class UpgradeGeneratorTest {
     }
 
     @Test
-    @DisplayName("Every offered STAT card's value lies inside that stat's time-escalated band")
+    @DisplayName("Every stat can be offered with a value rounded to its own precision")
     void statValuesRespectBand() {
-        UpgradeGenerator gen = new UpgradeGenerator(123L);
-        List<UpgradeOption> offers = gen.generate(freshLoadout(), 90.0);
-        double runTime = 90.0;
-
-        for (UpgradeOption o : offers) {
-            if (o.category != UpgradeOption.Category.STAT) continue;
-            double[] band = o.statType.bandAt(runTime);
-            // rollStatValue rounds and floors at 1, so allow a 0.5 rounding margin.
-            assertTrue(o.statValue >= Math.floor(band[0]) - 0.5,
-                    o.statType + " value " + o.statValue + " below band " + band[0]);
-            assertTrue(o.statValue <= Math.ceil(band[1]) + 0.5,
-                    o.statType + " value " + o.statValue + " above band " + band[1]);
+        UpgradeGenerator gen = new UpgradeGenerator(42L);
+        WeaponLoadout loadout = freshLoadout();
+        Set<StatType> offered = EnumSet.noneOf(StatType.class);
+        Set<StatType> fractional = EnumSet.of(StatType.TURN_RATE, StatType.POST_HIT_IMMUNITY);
+        double runTime = 91.0;
+        for (int i = 0; i < 30; i++) {
+            for (UpgradeOption option : gen.generate(loadout, runTime)) {
+                if (option.category != UpgradeOption.Category.STAT) continue;
+                StatType stat = option.statType;
+                offered.add(stat);
+                double precision = fractional.contains(stat) ? 0.01 : 1.0;
+                double units = option.statValue / precision;
+                double tolerance = precision / 2 + 1e-9;
+                double[] band = stat.bandAt(runTime);
+                assertTrue(option.statValue > 0, stat + " upgrade must be positive");
+                assertEquals(Math.rint(units), units, 1e-9, stat + " roll precision");
+                assertTrue(option.statValue >= band[0] - tolerance, stat + " roll below band");
+                assertTrue(option.statValue <= band[1] + tolerance, stat + " roll above band");
+            }
         }
+        assertEquals(EnumSet.allOf(StatType.class), offered);
+    }
+
+    @Test
+    @DisplayName("Additional ship upgrades show their magnitudes with physical units")
+    void shipStatCardValuesShowUnits() {
+        assertEquals("+0.24 rad/s", UpgradeOption.stat(StatType.TURN_RATE, 0.24).tag);
+        assertEquals("+0.10 s", UpgradeOption.stat(StatType.POST_HIT_IMMUNITY, 0.10).tag);
     }
 
     @Test

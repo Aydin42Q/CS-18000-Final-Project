@@ -123,7 +123,7 @@ public class LevelUpMenu {
         drawCentered(g2, "LEVEL " + level, vw / 2, panelY - 44);
         g2.setFont(new Font("Consolas", Font.PLAIN, 13));
         g2.setColor(DIM);
-        drawCentered(g2, "Choose an upgrade  ·  press 1-" + options.size() + " or click",
+        drawCentered(g2, "Choose an upgrade  ·  press 1-" + options.size() + " or click  ·  [Esc] ship stats",
                 vw / 2, panelY - 22);
 
         // Cards.

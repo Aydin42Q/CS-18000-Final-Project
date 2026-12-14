@@ -111,10 +111,10 @@ public class UpgradeGenerator {
         return out;
     }
 
-    /** Uniform draw from the stat's time-escalated band, rounded to a whole number. */
+    /** Uniform draw from the stat's time-escalated band, rounded for the stat's unit. */
     private double rollStatValue(StatType type, double runTimeSeconds) {
         double[] band = type.bandAt(runTimeSeconds);
         double v = band[0] + rng.nextDouble() * (band[1] - band[0]);
-        return Math.max(1, Math.round(v));
+        return type.roundRoll(v);
     }
 }
